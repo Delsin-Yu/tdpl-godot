@@ -64,6 +64,9 @@ if env["profiler"]:
 
         env_tracy = env.Clone()
         env_tracy.Append(CPPDEFINES=["TRACY_ENABLE"])
+
+        env.Append(CPPDEFINES=["TRACY_EXPORTS", "TRACY_FIBERS"])
+        env_tracy.Append(CPPDEFINES=["TRACY_EXPORTS", "TRACY_FIBERS"])
         if env["profiler_sample_callstack"]:
             if env["platform"] not in ("windows", "linuxbsd", "android"):
                 # Reference the feature matrix in the tracy documentation.
@@ -80,6 +83,12 @@ if env["profiler"]:
             env_tracy.Append(CPPDEFINES=[("TRACY_CLIENT_ADDRESS", '"' + env["profiler_broadcast_address"] + '"')])
         env_tracy.disable_warnings()
         env_tracy.add_source_files(env.core_sources, str((profiler_path / "TracyClient.cpp").absolute()))
+
+        if env["platform"] == "windows" and env.msvc:
+            # Nothing in the engine references the client, so the linker would drop the
+            # object from the static library along with its export table. Force it in so
+            # the editor keeps exporting the Tracy C API for managed code to call.
+            env.Append(LINKFLAGS=["/INCLUDE:___tracy_emit_zone_begin"])
     elif env["profiler"] == "perfetto":
         if env["profiler_path"]:
             profiler_path = find_perfetto_path(pathlib.Path(env["profiler_path"]))
