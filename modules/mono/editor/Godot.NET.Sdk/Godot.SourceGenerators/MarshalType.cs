@@ -38,6 +38,7 @@ namespace Godot.SourceGenerators
         Plane,
         Callable,
         Signal,
+        AssetReference,
 
         // Enums
         Enum,
@@ -57,6 +58,7 @@ namespace Godot.SourceGenerators
         SystemArrayOfStringName,
         SystemArrayOfNodePath,
         SystemArrayOfRid,
+        SystemArrayOfAssetReference,
 
         // Variant
         Variant,

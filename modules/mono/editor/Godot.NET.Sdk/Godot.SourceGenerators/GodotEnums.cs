@@ -90,7 +90,13 @@ namespace Godot.SourceGenerators
         LayersAvoidance = 37,
         DictionaryType = 38,
         ToolButton = 39,
-        Max = 40
+        Oneshot = 40,
+        NoNodepath = 41,
+        GroupEnable = 42,
+        InputName = 43,
+        FilePath = 44,
+        AssetReference = 45,
+        Max = 46
     }
 
     [Flags]

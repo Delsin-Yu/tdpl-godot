@@ -10,6 +10,7 @@ namespace Godot.SourceGenerators
         public class TypeCache
         {
             public INamedTypeSymbol GodotObjectType { get; }
+            public INamedTypeSymbol ResourceType { get; }
 
             public TypeCache(Compilation compilation)
             {
@@ -20,7 +21,19 @@ namespace Godot.SourceGenerators
                 }
 
                 GodotObjectType = GetTypeByMetadataNameOrThrow(GodotClasses.GodotObject);
+                ResourceType = GetTypeByMetadataNameOrThrow(GodotClasses.Resource);
             }
+        }
+
+        /// <summary>
+        /// Checks if the given type symbol is an AssetReference&lt;T&gt; type from GodotSharp.
+        /// </summary>
+        public static bool IsAssetReferenceType(ITypeSymbol typeSymbol)
+        {
+            return typeSymbol is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } namedType &&
+                   namedType.ContainingAssembly?.Name == "GodotSharp" &&
+                   namedType.ContainingNamespace?.FullQualifiedNameOmitGlobal() == "Godot" &&
+                   namedType.Name == "AssetReference";
         }
 
         /// <summary>
@@ -125,6 +138,7 @@ namespace Godot.SourceGenerators
                 MarshalType.Plane => VariantType.Plane,
                 MarshalType.Callable => VariantType.Callable,
                 MarshalType.Signal => VariantType.Signal,
+                MarshalType.AssetReference => VariantType.String,
                 MarshalType.Enum => VariantType.Int,
                 MarshalType.ByteArray => VariantType.PackedByteArray,
                 MarshalType.Int32Array => VariantType.PackedInt32Array,
@@ -140,6 +154,7 @@ namespace Godot.SourceGenerators
                 MarshalType.SystemArrayOfStringName => VariantType.Array,
                 MarshalType.SystemArrayOfNodePath => VariantType.Array,
                 MarshalType.SystemArrayOfRid => VariantType.Array,
+                MarshalType.SystemArrayOfAssetReference => VariantType.Array,
                 MarshalType.Variant => VariantType.Nil,
                 MarshalType.GodotObjectOrDerived => VariantType.Object,
                 MarshalType.StringName => VariantType.StringName,
@@ -196,6 +211,17 @@ namespace Godot.SourceGenerators
                         if (type.ContainingAssembly?.Name == "GodotSharp" &&
                             type.ContainingNamespace?.Name == "Godot")
                         {
+                            if (IsAssetReferenceType(type))
+                            {
+                                var targetType = ((INamedTypeSymbol)type).TypeArguments[0];
+                                if (targetType.TypeKind == TypeKind.TypeParameter ||
+                                    targetType.SimpleDerivesFrom(typeCache.ResourceType))
+                                {
+                                    return MarshalType.AssetReference;
+                                }
+                                return null;
+                            }
+
                             return type switch
                             {
                                 { Name: "Vector2" } => MarshalType.Vector2,
@@ -253,6 +279,17 @@ namespace Godot.SourceGenerators
                         if (elementType.ContainingAssembly?.Name == "GodotSharp" &&
                             elementType.ContainingNamespace?.Name == "Godot")
                         {
+                            if (IsAssetReferenceType(elementType))
+                            {
+                                var targetType = ((INamedTypeSymbol)elementType).TypeArguments[0];
+                                if (targetType.TypeKind == TypeKind.TypeParameter ||
+                                    targetType.SimpleDerivesFrom(typeCache.ResourceType))
+                                {
+                                    return MarshalType.SystemArrayOfAssetReference;
+                                }
+                                return null;
+                            }
+
                             switch (elementType)
                             {
                                 case { Name: "Vector2" }:
@@ -388,6 +425,14 @@ namespace Godot.SourceGenerators
                     source.Append(VariantUtils, ".ConvertToSystemArrayOfGodotObject<",
                         ((IArrayTypeSymbol)typeSymbol).ElementType.FullQualifiedNameIncludeGlobal(), ">(",
                         inputExpr, ")"),
+                MarshalType.AssetReference =>
+                    source.Append(VariantUtils, ".ConvertToAssetReference<",
+                        ((INamedTypeSymbol)typeSymbol).TypeArguments[0].FullQualifiedNameIncludeGlobal(), ">(",
+                        inputExpr, ")"),
+                MarshalType.SystemArrayOfAssetReference =>
+                    source.Append(VariantUtils, ".ConvertToSystemArrayOfAssetReference<",
+                        ((INamedTypeSymbol)((IArrayTypeSymbol)typeSymbol).ElementType).TypeArguments[0].FullQualifiedNameIncludeGlobal(), ">(",
+                        inputExpr, ")"),
                 // We need a special case for generic Godot collections and GodotObjectOrDerived[], because VariantUtils.ConvertTo<T> is slower
                 MarshalType.GodotGenericDictionary =>
                     source.Append(VariantUtils, ".ConvertToDictionary<",
@@ -411,6 +456,10 @@ namespace Godot.SourceGenerators
                 // We need a special case for GodotObjectOrDerived[], because it's not supported by VariantUtils.CreateFrom<T>
                 MarshalType.GodotObjectOrDerivedArray =>
                     source.Append(VariantUtils, ".CreateFromSystemArrayOfGodotObject(", inputExpr, ")"),
+                MarshalType.AssetReference =>
+                    source.Append(VariantUtils, ".CreateFromAssetReference(", inputExpr, ")"),
+                MarshalType.SystemArrayOfAssetReference =>
+                    source.Append(VariantUtils, ".CreateFromSystemArrayOfAssetReference(", inputExpr, ")"),
                 // We need a special case for generic Godot collections and GodotObjectOrDerived[], because VariantUtils.CreateFrom<T> is slower
                 MarshalType.GodotGenericDictionary =>
                     source.Append(VariantUtils, ".CreateFromDictionary(", inputExpr, ")"),
@@ -430,6 +479,12 @@ namespace Godot.SourceGenerators
                 MarshalType.GodotObjectOrDerivedArray =>
                     source.Append(inputExpr, ".AsGodotObjectArray<",
                         ((IArrayTypeSymbol)typeSymbol).ElementType.FullQualifiedNameIncludeGlobal(), ">()"),
+                MarshalType.AssetReference =>
+                    source.Append(inputExpr, ".AsAssetReference<",
+                        ((INamedTypeSymbol)typeSymbol).TypeArguments[0].FullQualifiedNameIncludeGlobal(), ">()"),
+                MarshalType.SystemArrayOfAssetReference =>
+                    source.Append(inputExpr, ".AsAssetReferenceArray<",
+                        ((INamedTypeSymbol)((IArrayTypeSymbol)typeSymbol).ElementType).TypeArguments[0].FullQualifiedNameIncludeGlobal(), ">()"),
                 // We need a special case for generic Godot collections and GodotObjectOrDerived[], because Variant.As<T> is slower
                 MarshalType.GodotGenericDictionary =>
                     source.Append(inputExpr, ".AsGodotDictionary<",
@@ -450,6 +505,8 @@ namespace Godot.SourceGenerators
             {
                 // We need a special case for GodotObjectOrDerived[], because it's not supported by Variant.From<T>
                 MarshalType.GodotObjectOrDerivedArray =>
+                    source.Append("global::Godot.Variant.CreateFrom(", inputExpr, ")"),
+                MarshalType.AssetReference or MarshalType.SystemArrayOfAssetReference =>
                     source.Append("global::Godot.Variant.CreateFrom(", inputExpr, ")"),
                 // We need a special case for generic Godot collections, because Variant.From<T> is slower
                 MarshalType.GodotGenericDictionary or MarshalType.GodotGenericArray =>
