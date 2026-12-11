@@ -1,72 +1,52 @@
-using System.Collections.Generic;
-using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Godot.SourceGenerators
 {
     [Generator]
-    public class ScriptSerializationGenerator : ISourceGenerator
+    public class ScriptSerializationGenerator : IIncrementalGenerator, ISourceGenerator
     {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            var godotClasses = GodotScriptClassProvider.CreateProvider(context);
+
+            context.RegisterSourceOutput(
+                godotClasses.Combine(context.AnalyzerConfigOptionsProvider),
+                static (sourceProductionContext, input) => Generate(
+                    new IncrementalGeneratorOutput(sourceProductionContext),
+                    input.Left,
+                    new AnalyzerConfigOptionsProviderSource(input.Right)));
+        }
+
         public void Initialize(GeneratorInitializationContext context)
         {
         }
 
         public void Execute(GeneratorExecutionContext context)
         {
-            if (context.IsGodotSourceGeneratorDisabled("ScriptSerialization"))
-                return;
+            var output = new LegacyGeneratorOutput(context);
+            var options = new GeneratorExecutionContextOptions(context);
 
-            INamedTypeSymbol[] godotClasses = context.Compilation
-                .GetGodotScriptClassDeclarations()
-                // Report and skip non-partial classes
-                .Where(x =>
-                {
-                    if (x.cds.IsPartial())
-                    {
-                        if (x.cds.IsNested() && !x.cds.AreAllOuterTypesPartial(out _))
-                        {
-                            return false;
-                        }
-
-                        return true;
-                    }
-
-                    return false;
-                })
-                .Select(x => x.symbol)
-                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-                .ToArray();
-
-            if (godotClasses.Length > 0)
-            {
-                var typeCache = new MarshalUtils.TypeCache(context.Compilation);
-
-                foreach (var godotClass in godotClasses)
-                {
-                    VisitGodotScriptClass(context, typeCache, godotClass);
-                }
-            }
+            foreach (var classInfo in GodotScriptClassProvider.CreateClassInfos(context.Compilation, context.CancellationToken))
+                Generate(output, classInfo, options);
         }
 
-        private static void VisitGodotScriptClass(
-            GeneratorExecutionContext context,
-            MarshalUtils.TypeCache typeCache,
-            INamedTypeSymbol symbol
+        private static void Generate(
+            IGodotGeneratorOutput output,
+            GodotScriptClassInfo classInfo,
+            IGodotGeneratorOptions options
         )
         {
-            INamespaceSymbol namespaceSymbol = symbol.ContainingNamespace;
-            string classNs = namespaceSymbol != null && !namespaceSymbol.IsGlobalNamespace ?
-                namespaceSymbol.FullQualifiedNameOmitGlobal() :
-                string.Empty;
-            bool hasNamespace = classNs.Length != 0;
+            if (options.IsGodotSourceGeneratorDisabled("ScriptSerialization"))
+                return;
 
-            bool isInnerClass = symbol.ContainingType != null;
+            output.ReportDiagnostics(classInfo, GodotGeneratorKind.ScriptSerialization);
 
-            string uniqueHint = symbol.FullQualifiedNameOmitGlobal().SanitizeQualifiedNameForUniqueHint()
-                                + "_ScriptSerialization.generated";
+            string classNs = classInfo.ClassNamespace;
+            bool hasNamespace = classInfo.HasNamespace;
+
+            string uniqueHint = classInfo.HintNameBase + "_ScriptSerialization.generated";
 
             var source = new StringBuilder();
 
@@ -81,80 +61,18 @@ namespace Godot.SourceGenerators
                 source.Append(" {\n\n");
             }
 
-            if (isInnerClass)
+            foreach (var containingType in classInfo.ContainingTypes)
             {
-                var containingType = symbol.ContainingType;
-                AppendPartialContainingTypeDeclarations(containingType);
-
-                void AppendPartialContainingTypeDeclarations(INamedTypeSymbol? containingType)
-                {
-                    if (containingType == null)
-                        return;
-
-                    AppendPartialContainingTypeDeclarations(containingType.ContainingType);
-
-                    source.Append("partial ");
-                    source.Append(containingType.GetDeclarationKeyword());
-                    source.Append(" ");
-                    source.Append(containingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
-                    source.Append("\n{\n");
-                }
+                source.Append("partial ");
+                source.Append(containingType.DeclarationKeyword);
+                source.Append(" ");
+                source.Append(containingType.MinimalQualifiedName);
+                source.Append("\n{\n");
             }
 
             source.Append("partial class ");
-            source.Append(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+            source.Append(classInfo.MinimalQualifiedName);
             source.Append("\n{\n");
-
-            var members = symbol.GetMembers()
-                .Where(m => !m.GetAttributes()
-                    .Any(a => a.AttributeClass?.IsGodotIgnoreMemberAttribute() ?? false));
-
-            var propertySymbols = members
-                .Where(s => !s.IsStatic && s.Kind == SymbolKind.Property)
-                .Cast<IPropertySymbol>()
-                .Where(s => !s.IsIndexer && s.ExplicitInterfaceImplementations.Length == 0);
-
-            var fieldSymbols = members
-                .Where(s => !s.IsStatic && s.Kind == SymbolKind.Field && !s.IsImplicitlyDeclared)
-                .Cast<IFieldSymbol>();
-
-            // TODO: We should still restore read-only properties after reloading assembly. Two possible ways: reflection or turn RestoreGodotObjectData into a constructor overload.
-            // Ignore properties without a getter, without a setter or with an init-only setter. Godot properties must be both readable and writable.
-            var godotClassProperties = propertySymbols
-                .Where(property => !(property.IsReadOnly || property.IsWriteOnly) && property.SetMethodOrBaseSetMethod() is { IsInitOnly: false })
-                .WhereIsGodotCompatibleType(typeCache)
-                .ToArray();
-            var godotClassFields = fieldSymbols
-                .Where(property => !property.IsReadOnly)
-                .WhereIsGodotCompatibleType(typeCache)
-                .ToArray();
-
-            var signalDelegateSymbols = members
-                .Where(s => s.Kind == SymbolKind.NamedType)
-                .Cast<INamedTypeSymbol>()
-                .Where(namedTypeSymbol => namedTypeSymbol.TypeKind == TypeKind.Delegate)
-                .Where(s => s.GetAttributes()
-                    .Any(a => a.AttributeClass?.IsGodotSignalAttribute() ?? false));
-
-            List<GodotSignalDelegateData> godotSignalDelegates = new();
-
-            foreach (var signalDelegateSymbol in signalDelegateSymbols)
-            {
-                if (!signalDelegateSymbol.Name.EndsWith(ScriptSignalsGenerator.SignalDelegateSuffix))
-                    continue;
-
-                string signalName = signalDelegateSymbol.Name;
-                signalName = signalName.Substring(0,
-                    signalName.Length - ScriptSignalsGenerator.SignalDelegateSuffix.Length);
-
-                var invokeMethodData = signalDelegateSymbol
-                    .DelegateInvokeMethod?.HasGodotCompatibleSignature(typeCache);
-
-                if (invokeMethodData == null)
-                    continue;
-
-                godotSignalDelegates.Add(new(signalName, signalDelegateSymbol, invokeMethodData.Value));
-            }
 
             source.Append("    /// <inheritdoc/>\n");
             source.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n");
@@ -164,37 +82,46 @@ namespace Godot.SourceGenerators
 
             // Save properties
 
-            foreach (var property in godotClassProperties)
+            foreach (var property in classInfo.Properties)
             {
-                string propertyName = property.PropertySymbol.Name;
+                if (!property.IsSerializationMember)
+                    continue;
+
+                string propertyName = property.Name;
 
                 source.Append("        info.AddProperty(PropertyName.@")
                     .Append(propertyName)
                     .Append(", ")
                     .AppendManagedToVariantExpr(("this.@", propertyName),
-                        property.PropertySymbol.Type, property.Type)
+                        property.Type, property.MarshalType!.Value)
                     .Append(");\n");
             }
 
             // Save fields
 
-            foreach (var field in godotClassFields)
+            foreach (var field in classInfo.Fields)
             {
-                string fieldName = field.FieldSymbol.Name;
+                if (!field.IsSerializationMember)
+                    continue;
+
+                string fieldName = field.Name;
 
                 source.Append("        info.AddProperty(PropertyName.@")
                     .Append(fieldName)
                     .Append(", ")
                     .AppendManagedToVariantExpr(("this.@", fieldName),
-                        field.FieldSymbol.Type, field.Type)
+                        field.Type, field.MarshalType!.Value)
                     .Append(");\n");
             }
 
             // Save signal events
 
-            foreach (var signalDelegate in godotSignalDelegates)
+            foreach (var signalDelegate in classInfo.Signals)
             {
-                string signalName = signalDelegate.Name;
+                if (!signalDelegate.HasInvokeData)
+                    continue;
+
+                string signalName = signalDelegate.Name!;
 
                 source.Append("        info.AddSignalEventDelegate(SignalName.@")
                     .Append(signalName)
@@ -213,9 +140,12 @@ namespace Godot.SourceGenerators
 
             // Restore properties
 
-            foreach (var property in godotClassProperties)
+            foreach (var property in classInfo.Properties)
             {
-                string propertyName = property.PropertySymbol.Name;
+                if (!property.IsSerializationMember)
+                    continue;
+
+                string propertyName = property.Name;
 
                 source.Append("        if (info.TryGetProperty(PropertyName.@")
                     .Append(propertyName)
@@ -226,15 +156,18 @@ namespace Godot.SourceGenerators
                     .Append(propertyName)
                     .Append(" = ")
                     .AppendVariantToManagedExpr(("_value_", propertyName),
-                        property.PropertySymbol.Type, property.Type)
+                        property.Type, property.MarshalType!.Value)
                     .Append(";\n");
             }
 
             // Restore fields
 
-            foreach (var field in godotClassFields)
+            foreach (var field in classInfo.Fields)
             {
-                string fieldName = field.FieldSymbol.Name;
+                if (!field.IsSerializationMember)
+                    continue;
+
+                string fieldName = field.Name;
 
                 source.Append("        if (info.TryGetProperty(PropertyName.@")
                     .Append(fieldName)
@@ -245,16 +178,19 @@ namespace Godot.SourceGenerators
                     .Append(fieldName)
                     .Append(" = ")
                     .AppendVariantToManagedExpr(("_value_", fieldName),
-                        field.FieldSymbol.Type, field.Type)
+                        field.Type, field.MarshalType!.Value)
                     .Append(";\n");
             }
 
             // Restore signal events
 
-            foreach (var signalDelegate in godotSignalDelegates)
+            foreach (var signalDelegate in classInfo.Signals)
             {
-                string signalName = signalDelegate.Name;
-                string signalDelegateQualifiedName = signalDelegate.DelegateSymbol.FullQualifiedNameIncludeGlobal();
+                if (!signalDelegate.HasInvokeData)
+                    continue;
+
+                string signalName = signalDelegate.Name!;
+                string signalDelegateQualifiedName = signalDelegate.DelegateFullName;
 
                 source.Append("        if (info.TryGetSignalEventDelegate<")
                     .Append(signalDelegateQualifiedName)
@@ -274,16 +210,9 @@ namespace Godot.SourceGenerators
 
             source.Append("}\n"); // partial class
 
-            if (isInnerClass)
+            for (int i = 0; i < classInfo.ContainingTypes.Length; i++)
             {
-                var containingType = symbol.ContainingType;
-
-                while (containingType != null)
-                {
-                    source.Append("}\n"); // outer class
-
-                    containingType = containingType.ContainingType;
-                }
+                source.Append("}\n"); // outer class
             }
 
             if (hasNamespace)
@@ -291,7 +220,7 @@ namespace Godot.SourceGenerators
                 source.Append("\n}\n");
             }
 
-            context.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
+            output.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
         }
     }
 }

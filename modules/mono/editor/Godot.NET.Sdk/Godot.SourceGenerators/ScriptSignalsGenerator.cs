@@ -1,74 +1,56 @@
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Godot.SourceGenerators
 {
     [Generator]
-    public class ScriptSignalsGenerator : ISourceGenerator
+    public class ScriptSignalsGenerator : IIncrementalGenerator, ISourceGenerator
     {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            var godotClasses = GodotScriptClassProvider.CreateProvider(context);
+
+            context.RegisterSourceOutput(
+                godotClasses.Combine(context.AnalyzerConfigOptionsProvider),
+                static (sourceProductionContext, input) => Generate(
+                    new IncrementalGeneratorOutput(sourceProductionContext),
+                    input.Left,
+                    new AnalyzerConfigOptionsProviderSource(input.Right)));
+        }
+
         public void Initialize(GeneratorInitializationContext context)
         {
         }
 
         public void Execute(GeneratorExecutionContext context)
         {
-            if (context.IsGodotSourceGeneratorDisabled("ScriptSignals"))
-                return;
+            var output = new LegacyGeneratorOutput(context);
+            var options = new GeneratorExecutionContextOptions(context);
 
-            INamedTypeSymbol[] godotClasses = context.Compilation
-                .GetGodotScriptClassDeclarations()
-                // Report and skip non-partial classes
-                .Where(x =>
-                {
-                    if (x.cds.IsPartial())
-                    {
-                        if (x.cds.IsNested() && !x.cds.AreAllOuterTypesPartial(out _))
-                        {
-                            return false;
-                        }
-
-                        return true;
-                    }
-
-                    return false;
-                })
-                .Select(x => x.symbol)
-                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-                .ToArray();
-
-            if (godotClasses.Length > 0)
-            {
-                var typeCache = new MarshalUtils.TypeCache(context.Compilation);
-
-                foreach (var godotClass in godotClasses)
-                {
-                    VisitGodotScriptClass(context, typeCache, godotClass);
-                }
-            }
+            foreach (var classInfo in GodotScriptClassProvider.CreateClassInfos(context.Compilation, context.CancellationToken))
+                Generate(output, classInfo, options);
         }
 
         internal static string SignalDelegateSuffix = "EventHandler";
 
-        private static void VisitGodotScriptClass(
-            GeneratorExecutionContext context,
-            MarshalUtils.TypeCache typeCache,
-            INamedTypeSymbol symbol
+        private static void Generate(
+            IGodotGeneratorOutput output,
+            GodotScriptClassInfo classInfo,
+            IGodotGeneratorOptions options
         )
         {
-            INamespaceSymbol namespaceSymbol = symbol.ContainingNamespace;
-            string classNs = namespaceSymbol != null && !namespaceSymbol.IsGlobalNamespace
-                ? namespaceSymbol.FullQualifiedNameOmitGlobal()
-                : string.Empty;
-            bool hasNamespace = classNs.Length != 0;
+            if (options.IsGodotSourceGeneratorDisabled("ScriptSignals"))
+                return;
 
-            bool isInnerClass = symbol.ContainingType != null;
+            output.ReportDiagnostics(classInfo, GodotGeneratorKind.ScriptSignals);
 
-            string uniqueHint = symbol.FullQualifiedNameOmitGlobal().SanitizeQualifiedNameForUniqueHint()
-                                + "_ScriptSignals.generated";
+            string classNs = classInfo.ClassNamespace;
+            bool hasNamespace = classInfo.HasNamespace;
+
+            string uniqueHint = classInfo.HintNameBase + "_ScriptSignals.generated";
 
             var source = new StringBuilder();
 
@@ -83,102 +65,25 @@ namespace Godot.SourceGenerators
                 source.Append(" {\n\n");
             }
 
-            if (isInnerClass)
+            foreach (var containingType in classInfo.ContainingTypes)
             {
-                var containingType = symbol.ContainingType;
-                AppendPartialContainingTypeDeclarations(containingType);
-
-                void AppendPartialContainingTypeDeclarations(INamedTypeSymbol? containingType)
-                {
-                    if (containingType == null)
-                        return;
-
-                    AppendPartialContainingTypeDeclarations(containingType.ContainingType);
-
-                    source.Append("partial ");
-                    source.Append(containingType.GetDeclarationKeyword());
-                    source.Append(" ");
-                    source.Append(containingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
-                    source.Append("\n{\n");
-                }
+                source.Append("partial ");
+                source.Append(containingType.DeclarationKeyword);
+                source.Append(" ");
+                source.Append(containingType.MinimalQualifiedName);
+                source.Append("\n{\n");
             }
 
             source.Append("partial class ");
-            source.Append(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+            source.Append(classInfo.MinimalQualifiedName);
             source.Append("\n{\n");
 
-            var members = symbol.GetMembers();
+            var godotSignalDelegates = new List<GodotScriptSignalData>();
 
-            var signalDelegateSymbols = members
-                .Where(s => s.Kind == SymbolKind.NamedType)
-                .Cast<INamedTypeSymbol>()
-                .Where(namedTypeSymbol => namedTypeSymbol.TypeKind == TypeKind.Delegate)
-                .Where(s => s.GetAttributes()
-                    .Any(a => a.AttributeClass?.IsGodotSignalAttribute() ?? false));
-
-            List<GodotSignalDelegateData> godotSignalDelegates = new();
-
-            foreach (var signalDelegateSymbol in signalDelegateSymbols)
+            foreach (var signalDelegate in classInfo.Signals)
             {
-                if (!signalDelegateSymbol.Name.EndsWith(SignalDelegateSuffix))
-                {
-                    context.ReportDiagnostic(Diagnostic.Create(
-                        Common.SignalDelegateMissingSuffixRule,
-                        signalDelegateSymbol.Locations.FirstLocationWithSourceTreeOrDefault(),
-                        signalDelegateSymbol.ToDisplayString()
-                    ));
-                    continue;
-                }
-
-                string signalName = signalDelegateSymbol.Name;
-                signalName = signalName.Substring(0, signalName.Length - SignalDelegateSuffix.Length);
-
-                var invokeMethodData = signalDelegateSymbol
-                    .DelegateInvokeMethod?.HasGodotCompatibleSignature(typeCache);
-
-                if (invokeMethodData == null)
-                {
-                    var methodSymbol = signalDelegateSymbol.DelegateInvokeMethod;
-
-                    if (methodSymbol != null)
-                    {
-                        foreach (var parameter in methodSymbol.Parameters)
-                        {
-                            if (parameter.RefKind != RefKind.None)
-                            {
-                                context.ReportDiagnostic(Diagnostic.Create(
-                                    Common.SignalParameterTypeNotSupportedRule,
-                                    parameter.Locations.FirstLocationWithSourceTreeOrDefault(),
-                                    parameter.ToDisplayString()
-                                ));
-                                continue;
-                            }
-
-                            var marshalType = MarshalUtils.ConvertManagedTypeToMarshalType(parameter.Type, typeCache);
-                            if (marshalType == null)
-                            {
-                                context.ReportDiagnostic(Diagnostic.Create(
-                                    Common.SignalParameterTypeNotSupportedRule,
-                                    parameter.Locations.FirstLocationWithSourceTreeOrDefault(),
-                                    parameter.ToDisplayString()
-                                ));
-                            }
-                        }
-
-                        if (!methodSymbol.ReturnsVoid)
-                        {
-                            context.ReportDiagnostic(Diagnostic.Create(
-                                Common.SignalDelegateSignatureMustReturnVoidRule,
-                                signalDelegateSymbol.Locations.FirstLocationWithSourceTreeOrDefault(),
-                                signalDelegateSymbol.ToDisplayString()
-                            ));
-                        }
-                    }
-
-                    continue;
-                }
-
-                godotSignalDelegates.Add(new(signalName, signalDelegateSymbol, invokeMethodData.Value));
+                if (signalDelegate.HasInvokeData)
+                    godotSignalDelegates.Add(signalDelegate);
             }
 
             source.Append("#pragma warning disable CS0109 // Disable warning about redundant 'new' keyword\n");
@@ -188,14 +93,14 @@ namespace Godot.SourceGenerators
                 .Append("    /// </summary>\n");
 
             source.Append("    public new class SignalName : ")
-                .Append(symbol.BaseType!.FullQualifiedNameIncludeGlobal())
+                .Append(classInfo.BaseTypeFullName)
                 .Append(".SignalName {\n");
 
             // Generate cached StringNames for methods and properties, for fast lookup
 
             foreach (var signalDelegate in godotSignalDelegates)
             {
-                string signalName = signalDelegate.Name;
+                string signalName = signalDelegate.Name!;
 
                 source.Append("        /// <summary>\n")
                     .Append("        /// Cached name for the '")
@@ -239,8 +144,7 @@ namespace Godot.SourceGenerators
 
                 foreach (var signalDelegateData in godotSignalDelegates)
                 {
-                    var methodInfo = DetermineMethodInfo(signalDelegateData);
-                    AppendMethodInfo(source, methodInfo);
+                    AppendMethodInfo(source, signalDelegateData.Info);
                 }
 
                 source.Append("        return signals;\n");
@@ -250,7 +154,7 @@ namespace Godot.SourceGenerators
             // Generate GetGodotRaiseSignalTrampolines
 
             {
-                source.Append("    ").Append(symbol.IsSealed ? "" : "protected ")
+                source.Append("    ").Append(classInfo.IsSealed ? "" : "protected ")
                     .Append("internal new static partial class GodotInternal\n    {\n");
 
                 const string CollectorType = "global::Godot.Bridge.RaiseSignalTrampolineCollector";
@@ -260,7 +164,7 @@ namespace Godot.SourceGenerators
 
                 foreach (var signal in godotSignalDelegates)
                 {
-                    GenerateRaiseSignalTrampoline(symbol, signal, source);
+                    GenerateRaiseSignalTrampoline(classInfo, signal, source);
                     AppendRaiseSignalTrampoline(source, signal);
                 }
 
@@ -275,23 +179,23 @@ namespace Godot.SourceGenerators
 
             foreach (var signalDelegate in godotSignalDelegates)
             {
-                string signalName = signalDelegate.Name;
+                string signalName = signalDelegate.Name!;
 
                 // TODO: Hide backing event from code-completion and debugger
                 // The reason we have a backing field is to hide the invoke method from the event,
                 // as it doesn't emit the signal, only the event delegates. This can confuse users.
                 // Maybe we should directly connect the delegates, as we do with native signals?
                 source.Append("    private ")
-                    .Append(signalDelegate.DelegateSymbol.FullQualifiedNameIncludeGlobal())
+                    .Append(signalDelegate.DelegateFullName)
                     .Append(" backing_")
                     .Append(signalName)
                     .Append(";\n");
 
                 source.Append(
-                    $"    /// <inheritdoc cref=\"{signalDelegate.DelegateSymbol.FullQualifiedNameIncludeGlobal()}\"/>\n");
+                    $"    /// <inheritdoc cref=\"{signalDelegate.DelegateFullName}\"/>\n");
 
-                source.Append($"    {signalDelegate.DelegateSymbol.GetAccessibilityKeyword()} event ")
-                    .Append(signalDelegate.DelegateSymbol.FullQualifiedNameIncludeGlobal())
+                source.Append($"    {signalDelegate.AccessibilityKeyword} event ")
+                    .Append(signalDelegate.DelegateFullName)
                     .Append(" @")
                     .Append(signalName)
                     .Append(" {\n")
@@ -305,17 +209,17 @@ namespace Godot.SourceGenerators
 
                 // Generate EmitSignal{EventName} method to raise the event
 
-                var invokeMethodSymbol = signalDelegate.InvokeMethodData.Method;
-                int paramCount = invokeMethodSymbol.Parameters.Length;
+                var parameters = signalDelegate.Parameters;
+                int paramCount = parameters.Length;
 
                 string raiseMethodModifiers =
-                    signalDelegate.DelegateSymbol.ContainingType.IsSealed ? "private" : "protected";
+                    signalDelegate.IsClassSealed ? "private" : "protected";
 
                 source.Append($"    {raiseMethodModifiers} void EmitSignal{signalName}(");
                 for (int i = 0; i < paramCount; i++)
                 {
-                    var paramSymbol = invokeMethodSymbol.Parameters[i];
-                    source.Append($"{paramSymbol.Type.FullQualifiedNameIncludeGlobal()} @{paramSymbol.Name}");
+                    var paramData = parameters[i];
+                    source.Append($"{paramData.Type.FullName} @{paramData.Name}");
                     if (i < paramCount - 1)
                     {
                         source.Append(", ");
@@ -325,22 +229,23 @@ namespace Godot.SourceGenerators
                 source.Append(")\n");
                 source.Append("    {\n");
                 source.Append($"        EmitSignal(SignalName.{signalName}, [");
-                foreach (var paramSymbol in invokeMethodSymbol.Parameters)
+                for (int i = 0; i < paramCount; i++)
                 {
-                    if (paramSymbol.Ordinal != 0)
+                    var paramData = parameters[i];
+
+                    if (i != 0)
                     {
                         source.Append(", ");
                     }
 
                     // Enums must be converted to the underlying type before they can be implicitly converted to Variant
-                    if (paramSymbol.Type.TypeKind == TypeKind.Enum)
+                    if (paramData.Type.IsEnum)
                     {
-                        var underlyingType = ((INamedTypeSymbol)paramSymbol.Type).EnumUnderlyingType!;
-                        source.Append($"({underlyingType.FullQualifiedNameIncludeGlobal()})@{paramSymbol.Name}");
+                        source.Append($"({paramData.Type.EnumUnderlyingFullName})@{paramData.Name}");
                         continue;
                     }
 
-                    source.Append($"@{paramSymbol.Name}");
+                    source.Append($"@{paramData.Name}");
                 }
 
                 source.Append("]);\n");
@@ -349,16 +254,9 @@ namespace Godot.SourceGenerators
 
             source.Append("}\n"); // partial class
 
-            if (isInnerClass)
+            for (int i = 0; i < classInfo.ContainingTypes.Length; i++)
             {
-                var containingType = symbol.ContainingType;
-
-                while (containingType != null)
-                {
-                    source.Append("}\n"); // outer class
-
-                    containingType = containingType.ContainingType;
-                }
+                source.Append("}\n"); // outer class
             }
 
             if (hasNamespace)
@@ -366,7 +264,7 @@ namespace Godot.SourceGenerators
                 source.Append("\n}\n");
             }
 
-            context.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
+            output.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
         }
 
         private static void AppendMethodInfo(StringBuilder source, MethodInfo methodInfo)
@@ -381,7 +279,7 @@ namespace Godot.SourceGenerators
                 .Append((int)methodInfo.Flags)
                 .Append(", arguments: ");
 
-            if (methodInfo.Arguments is { Count: > 0 })
+            if (methodInfo.Arguments is { Length: > 0 })
             {
                 source.Append("new() { ");
 
@@ -427,71 +325,10 @@ namespace Godot.SourceGenerators
             source.Append(")");
         }
 
-        private static MethodInfo DetermineMethodInfo(GodotSignalDelegateData signalDelegateData)
+        private static void AppendRaiseSignalTrampoline(StringBuilder source, GodotScriptSignalData signal)
         {
-            var invokeMethodData = signalDelegateData.InvokeMethodData;
-
-            PropertyInfo returnVal;
-
-            if (invokeMethodData.RetType != null)
-            {
-                returnVal = DeterminePropertyInfo(invokeMethodData.RetType.Value.MarshalType,
-                    invokeMethodData.RetType.Value.TypeSymbol,
-                    name: string.Empty);
-            }
-            else
-            {
-                returnVal = new PropertyInfo(VariantType.Nil, string.Empty, PropertyHint.None,
-                    hintString: null, PropertyUsageFlags.Default, exported: false);
-            }
-
-            int paramCount = invokeMethodData.ParamTypes.Length;
-
-            List<PropertyInfo>? arguments;
-
-            if (paramCount > 0)
-            {
-                arguments = new(capacity: paramCount);
-
-                for (int i = 0; i < paramCount; i++)
-                {
-                    arguments.Add(DeterminePropertyInfo(invokeMethodData.ParamTypes[i],
-                        invokeMethodData.Method.Parameters[i].Type,
-                        name: invokeMethodData.Method.Parameters[i].Name));
-                }
-            }
-            else
-            {
-                arguments = null;
-            }
-
-            return new MethodInfo(signalDelegateData.Name, returnVal, MethodFlags.Default, arguments,
-                defaultArguments: null);
-        }
-
-        private static PropertyInfo DeterminePropertyInfo(MarshalType marshalType, ITypeSymbol typeSymbol, string name)
-        {
-            var memberVariantType = MarshalUtils.ConvertMarshalTypeToVariantType(marshalType)!.Value;
-
-            var propUsage = PropertyUsageFlags.Default;
-
-            if (memberVariantType == VariantType.Nil)
-                propUsage |= PropertyUsageFlags.NilIsVariant;
-
-            string? className = null;
-            if (memberVariantType == VariantType.Object && typeSymbol is INamedTypeSymbol namedTypeSymbol)
-            {
-                className = namedTypeSymbol.GetPropertyInfoClassName();
-            }
-
-            return new PropertyInfo(memberVariantType, name,
-                PropertyHint.None, string.Empty, propUsage, className, exported: false);
-        }
-
-        private static void AppendRaiseSignalTrampoline(StringBuilder source, GodotSignalDelegateData signal)
-        {
-            string signalName = signal.Name;
-            int parameterCount = signal.InvokeMethodData.ParamTypes.Length;
+            string signalName = signal.Name!;
+            int parameterCount = signal.ParameterCount;
 
             source.Append("            var aux_delegate_")
                 .Append(parameterCount).Append("_").Append(signalName)
@@ -513,14 +350,14 @@ namespace Godot.SourceGenerators
         }
 
         private static void GenerateRaiseSignalTrampoline(
-            INamedTypeSymbol classSymbol,
-            GodotSignalDelegateData signal,
+            GodotScriptClassInfo classInfo,
+            GodotScriptSignalData signal,
             StringBuilder source
         )
         {
-            string signalName = signal.Name;
-            var invokeMethodData = signal.InvokeMethodData;
-            int parameterCount = invokeMethodData.ParamTypes.Length;
+            string signalName = signal.Name!;
+            var parameters = signal.Parameters;
+            int parameterCount = parameters.Length;
 
             source
                 .Append("            static void trampoline_")
@@ -538,18 +375,18 @@ namespace Godot.SourceGenerators
             source.Append("                }\n");
 
             source
-                .Append("                ((").Append(classSymbol.FullQualifiedNameIncludeGlobal())
+                .Append("                ((").Append(classInfo.FullyQualifiedNameIncludeGlobal)
                 .Append(")godotObject).backing_")
                 .Append(signalName)
                 .Append("?.Invoke(");
 
-            for (int i = 0; i < invokeMethodData.ParamTypes.Length; i++)
+            for (int i = 0; i < parameters.Length; i++)
             {
                 if (i != 0)
                     source.Append(", ");
 
                 source.AppendNativeVariantToManagedExpr(("args[", i, "]"),
-                    invokeMethodData.ParamTypeSymbols[i], invokeMethodData.ParamTypes[i]);
+                    parameters[i].Type, parameters[i].MarshalType);
             }
 
             source.Append(");\n");

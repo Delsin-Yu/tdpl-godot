@@ -1,96 +1,148 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Godot.SourceGenerators
 {
     [Generator]
-    public class ScriptPathAttributeGenerator : ISourceGenerator
+    public class ScriptPathAttributeGenerator : IIncrementalGenerator, ISourceGenerator
     {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            var godotClasses = GodotScriptClassProvider.CreateProvider(context).Collect();
+
+            context.RegisterSourceOutput(
+                godotClasses.Combine(context.AnalyzerConfigOptionsProvider),
+                static (sourceProductionContext, input) => Generate(
+                    new IncrementalGeneratorOutput(sourceProductionContext),
+                    input.Left,
+                    new AnalyzerConfigOptionsProviderSource(input.Right)));
+        }
+
+        public void Initialize(GeneratorInitializationContext context)
+        {
+        }
+
         public void Execute(GeneratorExecutionContext context)
         {
-            if (context.IsGodotSourceGeneratorDisabled("ScriptPathAttribute"))
-                return;
+            var output = new LegacyGeneratorOutput(context);
+            var options = new GeneratorExecutionContextOptions(context);
 
-            if (context.IsGodotToolsProject())
-                return;
+            Generate(output,
+                GodotScriptClassProvider.CreateClassInfos(context.Compilation, context.CancellationToken)
+                    .ToImmutableArray(),
+                options);
+        }
 
-            // NOTE: NotNullWhen diagnostics don't work on projects targeting .NET Standard 2.0
-            // ReSharper disable once ReplaceWithStringIsNullOrEmpty
-            if (!context.TryGetGlobalAnalyzerProperty("GodotProjectDirBase64", out string? godotProjectDir) || godotProjectDir!.Length == 0)
+        /// <summary>
+        /// A class that gets a <c>[ScriptPath]</c> attribute, with the declarations of the class that
+        /// are in a file that matches the class name.
+        /// </summary>
+        private sealed class GodotScriptClassEntry
+        {
+            public GodotScriptClassEntry(GodotScriptClassInfo classInfo,
+                ImmutableArray<GodotScriptDeclarationInfo> declarations)
             {
-                if (!context.TryGetGlobalAnalyzerProperty("GodotProjectDir", out godotProjectDir) || godotProjectDir!.Length == 0)
+                ClassInfo = classInfo;
+                Declarations = declarations;
+            }
+
+            public GodotScriptClassInfo ClassInfo { get; }
+            public ImmutableArray<GodotScriptDeclarationInfo> Declarations { get; }
+        }
+
+        private static void Generate(
+            IGodotGeneratorOutput output,
+            ImmutableArray<GodotScriptClassInfo> godotClasses,
+            IGodotGeneratorOptions options
+        )
+        {
+            if (options.IsGodotSourceGeneratorDisabled("ScriptPathAttribute"))
+                return;
+
+            if (options.IsGodotToolsProject())
+                return;
+
+            string godotProjectDir = options.GetGodotProjectDir();
+
+            var scriptClasses = new List<GodotScriptClassEntry>();
+
+            foreach (var classInfo in godotClasses)
+            {
+                if (classInfo.Declarations.Length == 0)
+                    continue;
+
+                // Ignore inner classes, non-partial classes and classes whose name is not the same
+                // as the file name.
+                var declarations = ImmutableArray.CreateBuilder<GodotScriptDeclarationInfo>();
+
+                foreach (var declaration in classInfo.Declarations)
                 {
-                    throw new InvalidOperationException("Property 'GodotProjectDir' is null or empty.");
-                }
-            }
-            else
-            {
-                // Workaround for https://github.com/dotnet/roslyn/issues/51692
-                godotProjectDir = Encoding.UTF8.GetString(Convert.FromBase64String(godotProjectDir));
-            }
+                    if (declaration.IsNested)
+                        continue;
 
-            Dictionary<INamedTypeSymbol, IEnumerable<ClassDeclarationSyntax>> godotClasses = context.Compilation
-                .GetGodotScriptClassDeclarations()
-                // Ignore inner classes
-                .Where(x => !x.cds.IsNested())
-                // Report and skip non-partial classes
-                .Where(x => x.cds.IsPartial())
-                .Where(x =>
-                    // Ignore classes whose name is not the same as the file name
-                    Path.GetFileNameWithoutExtension(x.cds.SyntaxTree.FilePath) == x.symbol.Name)
-                .GroupBy<(ClassDeclarationSyntax cds, INamedTypeSymbol symbol), INamedTypeSymbol>(x => x.symbol, SymbolEqualityComparer.Default)
-                .ToDictionary<IGrouping<INamedTypeSymbol, (ClassDeclarationSyntax cds, INamedTypeSymbol symbol)>, INamedTypeSymbol, IEnumerable<ClassDeclarationSyntax>>(g => g.Key, g => g.Select(x => x.cds), SymbolEqualityComparer.Default);
+                    if (!declaration.IsPartial)
+                        continue;
+
+                    if (Path.GetFileNameWithoutExtension(declaration.FilePath) != classInfo.SimpleName)
+                        continue;
+
+                    declarations.Add(declaration);
+                }
+
+                if (declarations.Count > 0)
+                    scriptClasses.Add(new GodotScriptClassEntry(classInfo, declarations.ToImmutable()));
+            }
 
             var usedPaths = new HashSet<string>();
-            foreach (var godotClass in godotClasses)
+
+            foreach (var godotClass in scriptClasses)
             {
-                VisitGodotScriptClass(context, godotProjectDir, usedPaths,
-                    symbol: godotClass.Key,
-                    classDeclarations: godotClass.Value);
+                VisitGodotScriptClass(output, godotProjectDir, usedPaths, godotClass);
             }
 
-            if (godotClasses.Count <= 0)
+            if (scriptClasses.Count <= 0)
                 return;
 
-            AddScriptTypesAssemblyAttr(context, godotClasses);
+            AddScriptTypesAssemblyAttr(output, scriptClasses);
         }
 
         private static void VisitGodotScriptClass(
-            GeneratorExecutionContext context,
+            IGodotGeneratorOutput output,
             string godotProjectDir,
             HashSet<string> usedPaths,
-            INamedTypeSymbol symbol,
-            IEnumerable<ClassDeclarationSyntax> classDeclarations
+            GodotScriptClassEntry godotClass
         )
         {
+            var classInfo = godotClass.ClassInfo;
             var attributes = new StringBuilder();
 
-            // Remember syntax trees for which we already added an attribute, to prevent unnecessary duplicates.
-            var attributedTrees = new List<SyntaxTree>();
+            // Remember files for which we already added an attribute, to prevent unnecessary duplicates.
+            var attributedFiles = new List<string>();
 
-            foreach (var cds in classDeclarations)
+            foreach (var declaration in godotClass.Declarations)
             {
-                if (attributedTrees.Contains(cds.SyntaxTree))
+                if (attributedFiles.Contains(declaration.FilePath))
                     continue;
 
-                attributedTrees.Add(cds.SyntaxTree);
+                attributedFiles.Add(declaration.FilePath);
 
                 if (attributes.Length != 0)
                     attributes.Append("\n");
 
-                string scriptPath = RelativeToDir(cds.SyntaxTree.FilePath, godotProjectDir);
+                string scriptPath = RelativeToDir(declaration.FilePath, godotProjectDir);
                 if (!usedPaths.Add(scriptPath))
                 {
-                    context.ReportDiagnostic(Diagnostic.Create(
+                    output.ReportDiagnostic(Diagnostic.Create(
                         Common.MultipleClassesInGodotScriptRule,
-                        cds.Identifier.GetLocation(),
-                        symbol.Name
+                        declaration.IdentifierLocation,
+                        classInfo.SimpleName
                     ));
                     return;
                 }
@@ -100,14 +152,10 @@ namespace Godot.SourceGenerators
                 attributes.Append(@""")]");
             }
 
-            INamespaceSymbol namespaceSymbol = symbol.ContainingNamespace;
-            string classNs = namespaceSymbol != null && !namespaceSymbol.IsGlobalNamespace ?
-                namespaceSymbol.FullQualifiedNameOmitGlobal() :
-                string.Empty;
-            bool hasNamespace = classNs.Length != 0;
+            string classNs = classInfo.ClassNamespace;
+            bool hasNamespace = classInfo.HasNamespace;
 
-            string uniqueHint = symbol.FullQualifiedNameOmitGlobal().SanitizeQualifiedNameForUniqueHint()
-                             + "_ScriptPath.generated";
+            string uniqueHint = classInfo.HintNameBase + "_ScriptPath.generated";
 
             var source = new StringBuilder();
 
@@ -128,7 +176,7 @@ namespace Godot.SourceGenerators
 
             source.Append(attributes);
             source.Append("\npartial class ");
-            source.Append(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+            source.Append(classInfo.MinimalQualifiedName);
             source.Append("\n{\n}\n");
 
             if (hasNamespace)
@@ -136,11 +184,11 @@ namespace Godot.SourceGenerators
                 source.Append("\n}\n");
             }
 
-            context.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
+            output.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
         }
 
-        private static void AddScriptTypesAssemblyAttr(GeneratorExecutionContext context,
-            Dictionary<INamedTypeSymbol, IEnumerable<ClassDeclarationSyntax>> godotClasses)
+        private static void AddScriptTypesAssemblyAttr(IGodotGeneratorOutput output,
+            List<GodotScriptClassEntry> godotClasses)
         {
             var sourceBuilder = new StringBuilder();
 
@@ -152,27 +200,22 @@ namespace Godot.SourceGenerators
 
             foreach (var godotClass in godotClasses)
             {
-                var qualifiedName = godotClass.Key.ToDisplayString(
-                    NullableFlowState.NotNull, SymbolDisplayFormat.FullyQualifiedFormat
-                        .WithGenericsOptions(SymbolDisplayGenericsOptions.None));
+                var classInfo = godotClass.ClassInfo;
+
                 if (!first)
                     sourceBuilder.Append(", ");
                 first = false;
                 sourceBuilder.Append("typeof(");
-                sourceBuilder.Append(qualifiedName);
-                if (godotClass.Key.IsGenericType)
-                    sourceBuilder.Append($"<{new string(',', godotClass.Key.TypeParameters.Count() - 1)}>");
+                sourceBuilder.Append(classInfo.AssemblyAttrTypeName);
+                if (classInfo.IsGenericType)
+                    sourceBuilder.Append($"<{new string(',', classInfo.TypeParameterCount - 1)}>");
                 sourceBuilder.Append(")");
             }
 
             sourceBuilder.Append("})]\n");
 
-            context.AddSource("AssemblyScriptTypes.generated",
+            output.AddSource("AssemblyScriptTypes.generated",
                 SourceText.From(sourceBuilder.ToString(), Encoding.UTF8));
-        }
-
-        public void Initialize(GeneratorInitializationContext context)
-        {
         }
 
         private static string RelativeToDir(string path, string dir)

@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -10,82 +9,52 @@ using Microsoft.CodeAnalysis.Text;
 namespace Godot.SourceGenerators
 {
     [Generator]
-    public class ScriptMethodsGenerator : ISourceGenerator
+    public class ScriptMethodsGenerator : IIncrementalGenerator, ISourceGenerator
     {
+        public void Initialize(IncrementalGeneratorInitializationContext context)
+        {
+            var godotClasses = GodotScriptClassProvider.CreateProvider(context);
+
+            context.RegisterSourceOutput(
+                godotClasses.Combine(context.AnalyzerConfigOptionsProvider),
+                static (sourceProductionContext, input) => Generate(
+                    new IncrementalGeneratorOutput(sourceProductionContext),
+                    input.Left,
+                    new AnalyzerConfigOptionsProviderSource(input.Right)));
+        }
+
         public void Initialize(GeneratorInitializationContext context)
         {
         }
 
         public void Execute(GeneratorExecutionContext context)
         {
-            if (context.IsGodotSourceGeneratorDisabled("ScriptMethods"))
-                return;
+            var output = new LegacyGeneratorOutput(context);
+            var options = new GeneratorExecutionContextOptions(context);
 
-            bool enableExportNullChecks = context.IsGodotEnableExportNullChecks();
-
-            INamedTypeSymbol[] godotClasses = context.Compilation
-                .GetGodotScriptClassDeclarations()
-                // Report and skip non-partial classes
-                .Where(x =>
-                {
-                    if (x.cds.IsPartial())
-                    {
-                        if (x.cds.IsNested() && !x.cds.AreAllOuterTypesPartial(out _))
-                        {
-                            return false;
-                        }
-
-                        return true;
-                    }
-
-                    return false;
-                })
-                .Select(x => x.symbol)
-                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-                .ToArray();
-
-            if (godotClasses.Length > 0)
-            {
-                var typeCache = new MarshalUtils.TypeCache(context.Compilation);
-
-                foreach (var godotClass in godotClasses)
-                {
-                    VisitGodotScriptClass(context, typeCache, godotClass, enableExportNullChecks);
-                }
-            }
+            foreach (var classInfo in GodotScriptClassProvider.CreateClassInfos(context.Compilation, context.CancellationToken))
+                Generate(output, classInfo, options);
         }
 
-        private class MethodOverloadEqualityComparer : IEqualityComparer<GodotMethodData>
-        {
-            public bool Equals(GodotMethodData x, GodotMethodData y)
-                => x.ParamTypes.Length == y.ParamTypes.Length && x.Method.Name == y.Method.Name;
-
-            public int GetHashCode(GodotMethodData obj)
-            {
-                unchecked
-                {
-                    return (obj.ParamTypes.Length.GetHashCode() * 397) ^ obj.Method.Name.GetHashCode();
-                }
-            }
-        }
-
-        private static void VisitGodotScriptClass(
-            GeneratorExecutionContext context,
-            MarshalUtils.TypeCache typeCache,
-            INamedTypeSymbol symbol,
-            bool enableExportNullChecks
+        private static void Generate(
+            IGodotGeneratorOutput output,
+            GodotScriptClassInfo classInfo,
+            IGodotGeneratorOptions options
         )
         {
-            INamespaceSymbol namespaceSymbol = symbol.ContainingNamespace;
-            string classNs = namespaceSymbol != null && !namespaceSymbol.IsGlobalNamespace
-                ? namespaceSymbol.FullQualifiedNameOmitGlobal()
-                : string.Empty;
-            bool hasNamespace = classNs.Length != 0;
+            if (options.IsGodotSourceGeneratorDisabled("ScriptMethods"))
+                return;
 
-            bool isInnerClass = symbol.ContainingType != null;
+            output.ReportDiagnostics(classInfo, GodotGeneratorKind.ScriptMethods);
 
-            string uniqueHint = symbol.FullQualifiedNameOmitGlobal().SanitizeQualifiedNameForUniqueHint()
-                                + "_ScriptMethods.generated";
+            bool enableExportNullChecks = options.IsGodotEnableExportNullChecks();
+
+            string classNs = classInfo.ClassNamespace;
+            bool hasNamespace = classInfo.HasNamespace;
+
+            bool isInnerClass = classInfo.IsInnerClass;
+
+            string uniqueHint = classInfo.HintNameBase + "_ScriptMethods.generated";
 
             var source = new StringBuilder();
 
@@ -100,75 +69,26 @@ namespace Godot.SourceGenerators
                 source.Append(" {\n\n");
             }
 
-            if (isInnerClass)
+            foreach (var containingType in classInfo.ContainingTypes)
             {
-                var containingType = symbol.ContainingType;
-                AppendPartialContainingTypeDeclarations(containingType);
-
-                void AppendPartialContainingTypeDeclarations(INamedTypeSymbol? containingType)
-                {
-                    if (containingType == null)
-                        return;
-
-                    AppendPartialContainingTypeDeclarations(containingType.ContainingType);
-
-                    source.Append("partial ");
-                    source.Append(containingType.GetDeclarationKeyword());
-                    source.Append(" ");
-                    source.Append(containingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
-                    source.Append("\n{\n");
-                }
+                source.Append("partial ");
+                source.Append(containingType.DeclarationKeyword);
+                source.Append(" ");
+                source.Append(containingType.MinimalQualifiedName);
+                source.Append("\n{\n");
             }
 
             source.Append("partial class ");
-            source.Append(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+            source.Append(classInfo.MinimalQualifiedName);
             source.Append("\n{\n");
 
-            var members = symbol.GetMembers();
-
-            var methodSymbols = members
-                .Where(s => s.Kind == SymbolKind.Method && !s.IsImplicitlyDeclared)
-                .Cast<IMethodSymbol>()
-                .Where(m => !m.GetAttributes()
-                    .Any(a => a.AttributeClass?.IsGodotIgnoreMemberAttribute() ?? false))
-                .Where(m => m.MethodKind == MethodKind.Ordinary);
-
-            var godotClassMethods = methodSymbols.WhereHasGodotCompatibleSignature(typeCache)
-                .Distinct(new MethodOverloadEqualityComparer())
-                .ToArray();
+            var godotClassMethods = classInfo.Methods;
 
             // Collect exported properties/fields for null checks if feature is enabled
-            List<(string Name, ITypeSymbol Type)>? exportedNonNullableGodotTypes = null;
-            if (enableExportNullChecks)
-            {
-                exportedNonNullableGodotTypes = new List<(string, ITypeSymbol)>();
-
-                // Collect exported properties
-                var propertySymbols = members
-                    .Where(s => !s.IsStatic && s.Kind == SymbolKind.Property)
-                    .Cast<IPropertySymbol>();
-
-                foreach (var property in propertySymbols)
-                {
-                    if (NullableUtils.IsExportedNonNullableGodotType(property, property.Type, syntaxTree => context.Compilation.GetSemanticModel(syntaxTree)))
-                    {
-                        exportedNonNullableGodotTypes.Add((property.Name, property.Type));
-                    }
-                }
-
-                // Collect exported fields
-                var fieldSymbols = members
-                    .Where(s => !s.IsStatic && s is { Kind: SymbolKind.Field, IsImplicitlyDeclared: false })
-                    .Cast<IFieldSymbol>();
-
-                foreach (var field in fieldSymbols)
-                {
-                    if (NullableUtils.IsExportedNonNullableGodotType(field, field.Type, syntaxTree => context.Compilation.GetSemanticModel(syntaxTree)))
-                    {
-                        exportedNonNullableGodotTypes.Add((field.Name, field.Type));
-                    }
-                }
-            }
+            ImmutableArray<GodotScriptNullCheckMember> exportedNonNullableGodotTypes =
+                enableExportNullChecks
+                    ? classInfo.NullCheckMembers
+                    : ImmutableArray<GodotScriptNullCheckMember>.Empty;
 
             source.Append("#pragma warning disable CS0109 // Disable warning about redundant 'new' keyword\n");
 
@@ -177,13 +97,13 @@ namespace Godot.SourceGenerators
                 .Append("    /// </summary>\n");
 
             source.Append("    public new class MethodName : ")
-                .Append(symbol.BaseType!.FullQualifiedNameIncludeGlobal())
+                .Append(classInfo.BaseTypeFullName)
                 .Append(".MethodName {\n");
 
             // Generate cached StringNames for methods and properties, for fast lookup
 
             var distinctMethodNames = godotClassMethods
-                .Select(m => m.Method.Name)
+                .Select(m => m.Name)
                 .Distinct()
                 .ToArray();
 
@@ -231,15 +151,14 @@ namespace Godot.SourceGenerators
 
                 foreach (var method in godotClassMethods)
                 {
-                    var methodInfo = DetermineMethodInfo(method);
-                    AppendMethodInfo(source, methodInfo);
+                    AppendMethodInfo(source, method.Info);
                 }
 
                 source.Append("        return methods;\n");
                 source.Append("    }\n");
             }
 
-            source.Append("    ").Append(symbol.IsSealed ? "" : "protected ")
+            source.Append("    ").Append(classInfo.IsSealed ? "" : "protected ")
                 .Append("internal new static partial class GodotInternal\n    {\n");
 
             // Generate GetGodotMethodTrampolines
@@ -251,7 +170,7 @@ namespace Godot.SourceGenerators
 
                 foreach (var method in godotClassMethods)
                 {
-                    GenerateMethodTrampoline(symbol, method, source);
+                    GenerateMethodTrampoline(classInfo, method, source);
                     AppendMethodTrampoline(source, method);
                 }
 
@@ -264,7 +183,7 @@ namespace Godot.SourceGenerators
 
             bool needsExportValidationHelper = false;
 
-            if (exportedNonNullableGodotTypes is { Count: > 0 })
+            if (exportedNonNullableGodotTypes.Length > 0)
             {
                 source.Append("    /// <inheritdoc/>\n");
                 source.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n");
@@ -280,16 +199,9 @@ namespace Godot.SourceGenerators
 
             source.Append("}\n"); // partial class
 
-            if (isInnerClass)
+            for (int i = 0; i < classInfo.ContainingTypes.Length; i++)
             {
-                var containingType = symbol.ContainingType;
-
-                while (containingType != null)
-                {
-                    source.Append("}\n"); // outer class
-
-                    containingType = containingType.ContainingType;
-                }
+                source.Append("}\n"); // outer class
             }
 
             if (hasNamespace)
@@ -302,7 +214,7 @@ namespace Godot.SourceGenerators
                 AppendGeneratedExportValidationHelper(source);
             }
 
-            context.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
+            output.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
         }
 
         private static void AppendMethodInfo(StringBuilder source, MethodInfo methodInfo)
@@ -317,7 +229,7 @@ namespace Godot.SourceGenerators
                 .Append((int)methodInfo.Flags)
                 .Append(", arguments: ");
 
-            if (methodInfo.Arguments is { Count: > 0 })
+            if (methodInfo.Arguments is { Length: > 0 })
             {
                 source.Append("new() { ");
 
@@ -363,77 +275,11 @@ namespace Godot.SourceGenerators
             source.Append(")");
         }
 
-        private static MethodInfo DetermineMethodInfo(GodotMethodData method)
+        private static void AppendMethodTrampoline(StringBuilder source, GodotScriptMethodData method)
         {
-            PropertyInfo returnVal;
-
-            if (method.RetType != null)
-            {
-                returnVal = DeterminePropertyInfo(method.RetType.Value.MarshalType,
-                    method.RetType.Value.TypeSymbol,
-                    name: string.Empty);
-            }
-            else
-            {
-                returnVal = new PropertyInfo(VariantType.Nil, string.Empty, PropertyHint.None,
-                    hintString: null, PropertyUsageFlags.Default, exported: false);
-            }
-
-            int paramCount = method.ParamTypes.Length;
-
-            List<PropertyInfo>? arguments;
-
-            if (paramCount > 0)
-            {
-                arguments = new(capacity: paramCount);
-
-                for (int i = 0; i < paramCount; i++)
-                {
-                    arguments.Add(DeterminePropertyInfo(method.ParamTypes[i],
-                        method.Method.Parameters[i].Type,
-                        name: method.Method.Parameters[i].Name));
-                }
-            }
-            else
-            {
-                arguments = null;
-            }
-
-            MethodFlags flags = MethodFlags.Default;
-
-            if (method.Method.IsStatic)
-            {
-                flags |= MethodFlags.Static;
-            }
-
-            return new MethodInfo(method.Method.Name, returnVal, flags, arguments,
-                defaultArguments: null);
-        }
-
-        private static PropertyInfo DeterminePropertyInfo(MarshalType marshalType, ITypeSymbol typeSymbol, string name)
-        {
-            var memberVariantType = MarshalUtils.ConvertMarshalTypeToVariantType(marshalType)!.Value;
-
-            var propUsage = PropertyUsageFlags.Default;
-
-            if (memberVariantType == VariantType.Nil)
-                propUsage |= PropertyUsageFlags.NilIsVariant;
-
-            string? className = null;
-            if (memberVariantType == VariantType.Object && typeSymbol is INamedTypeSymbol namedTypeSymbol)
-            {
-                className = namedTypeSymbol.GetPropertyInfoClassName();
-            }
-
-            return new PropertyInfo(memberVariantType, name,
-                PropertyHint.None, string.Empty, propUsage, className, exported: false);
-        }
-
-        private static void AppendMethodTrampoline(StringBuilder source, GodotMethodData method)
-        {
-            string methodName = method.Method.Name;
-            int parameterCount = method.ParamTypes.Length;
-            bool isStatic = method.Method.IsStatic;
+            string methodName = method.Name;
+            int parameterCount = method.Parameters.Length;
+            bool isStatic = method.IsStatic;
 
             source.Append("            var aux_delegate_")
                 .Append(parameterCount).Append("_").Append(methodName)
@@ -444,30 +290,19 @@ namespace Godot.SourceGenerators
 
             DoAppendTrampoline(source, methodName, parameterCount, isStatic);
 
-            if (method.Method is { IsOverride: true, OverriddenMethod: not null } &&
-                method.Method.OverriddenMethod.ContainingType
-                    .ContainingAssembly is { Name: "GodotSharp" or "GodotSharpEditor" })
+            if (method.OverriddenTypeFullName != null)
             {
-                // Only do this for native virtual methods by checking that it is also in MethodName.
-                if (method.Method.OverriddenMethod.ContainingType.GetTypeMembers()
-                        .FirstOrDefault(s => s.Name == "MethodName")?
-                        .MemberNames.Any(name => name == method.Method.Name) ?? false)
-                {
-                    INamedTypeSymbol overriddenContainingType =
-                        method.Method.OverriddenMethod.ContainingType;
-
-                    DoAppendTrampoline(source, methodName, parameterCount, isStatic, overriddenContainingType);
-                }
+                DoAppendTrampoline(source, methodName, parameterCount, isStatic, method.OverriddenTypeFullName);
             }
 
             static void DoAppendTrampoline(StringBuilder source,
                 string methodName, int parameterCount,
-                bool isStatic, INamedTypeSymbol? overriddenContainingType = null)
+                bool isStatic, string? overriddenContainingType = null)
             {
                 source.Append("            collector.TryAdd(new(");
 
                 if (overriddenContainingType != null)
-                    source.Append(overriddenContainingType.FullQualifiedNameIncludeGlobal()).Append(".");
+                    source.Append(overriddenContainingType).Append(".");
 
                 source.Append("MethodName.@")
                     .Append(methodName).Append(", ").Append(parameterCount)
@@ -484,41 +319,33 @@ namespace Godot.SourceGenerators
 
         private static bool GenerateNullChecksForValidation(
             StringBuilder source,
-            List<(string Name, ITypeSymbol Type)> exportedNonNullableGodotTypes
+            ImmutableArray<GodotScriptNullCheckMember> exportedNonNullableGodotTypes
         )
         {
             bool needsExportValidationHelper = false;
 
-            foreach (var (memberName, memberType) in exportedNonNullableGodotTypes)
+            foreach (var member in exportedNonNullableGodotTypes)
             {
-                // Check if this is a string type
-                bool isString = memberType.SpecialType == SpecialType.System_String;
-
-                // Check if this is a StringName type
-                bool isStringName = MarshalUtils.IsStringNameType(memberType);
-
-                // Check if this is a packed array type
-                bool isPackedArray = MarshalUtils.IsPackedArrayType(memberType);
+                string memberName = member.Name;
 
                 source.Append("        ");
 
-                if (isString)
+                if (member.IsString)
                 {
                     // For string, initialize with string.Empty instead of throwing
                     source.Append($"this.{memberName} ??= string.Empty;\n");
                 }
-                else if (isStringName)
+                else if (member.IsStringName)
                 {
                     // For StringName, initialize with new StringName() instead of throwing
                     source.Append($"this.{memberName} ??= new global::Godot.StringName();\n");
                 }
-                else if (isPackedArray)
+                else if (member.IsPackedArray)
                 {
                     // For packed arrays, initialize with Array.Empty instead of throwing
                     source.Append($"this.{memberName} ??= global::System.Array.Empty<");
 
-                    var arrayType = (IArrayTypeSymbol)memberType;
-                    source.Append(arrayType.ElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    source.Append(member.ArrayElementFullName);
                     source.Append(">();\n");
                 }
                 else
@@ -549,36 +376,15 @@ namespace Godot.SourceGenerators
         }
 
         private static void GenerateMethodTrampoline(
-            INamedTypeSymbol classSymbol,
-            GodotMethodData method,
+            GodotScriptClassInfo classInfo,
+            GodotScriptMethodData method,
             StringBuilder source
         )
         {
-            string methodName = method.Method.Name;
-            int parameterCount = method.ParamTypes.Length;
+            string methodName = method.Name;
+            int parameterCount = method.Parameters.Length;
 
-            INamedTypeSymbol castClassSymbol = classSymbol;
-
-            // To match the behavior of InvokeGodotClassMethod, native virtual methods must
-            // be invoked on a variable of the method declaring type, not the overriding type.
-            // e.g.: '((Node)obj)._EnterTree' vs '((DerivedScriptClass)obj)._EnterTree'.
-            // These two will behave differently if the derived class hides the method
-            // (with the 'new' keyword) instead of overriding it.
-            if (method.Method is { IsOverride: true, OverriddenMethod: not null } &&
-                method.Method.OverriddenMethod.ContainingType
-                    .ContainingAssembly is { Name: "GodotSharp" or "GodotSharpEditor" })
-            {
-                // Only do this for native virtual methods by checking that it is also in MethodName.
-                // This is not only for correctness, but to also avoid issues with protected functions like Dispose(bool).
-                if (method.Method.OverriddenMethod.ContainingType.GetTypeMembers()
-                        .FirstOrDefault(s => s.Name == "MethodName")?
-                        .MemberNames.Any(name => name == method.Method.Name) ?? false)
-                {
-                    castClassSymbol = method.Method.OverriddenMethod.ContainingType;
-                }
-            }
-
-            bool isStaticMethod = method.Method.IsStatic;
+            bool isStaticMethod = method.IsStatic;
 
             source
                 .Append("            static godot_variant trampoline_")
@@ -595,33 +401,33 @@ namespace Godot.SourceGenerators
             source.Append("                    return default;\n");
             source.Append("                }\n");
 
-            if (method.RetType != null)
+            if (method.HasReturn)
                 source.Append("                var callRet = ");
             else
                 source.Append("                ");
 
             if (!isStaticMethod)
-                source.Append("((").Append(castClassSymbol.FullQualifiedNameIncludeGlobal()).Append(")godotObject).");
+                source.Append("((").Append(method.CastTypeFullName).Append(")godotObject).");
             source.Append("@");
             source.Append(methodName);
             source.Append("(");
 
-            for (int i = 0; i < method.ParamTypes.Length; i++)
+            for (int i = 0; i < method.Parameters.Length; i++)
             {
                 if (i != 0)
                     source.Append(", ");
 
                 source.AppendNativeVariantToManagedExpr(("args[", i, "]"),
-                    method.ParamTypeSymbols[i], method.ParamTypes[i]);
+                    method.Parameters[i].Type, method.Parameters[i].MarshalType);
             }
 
             source.Append(");\n");
 
-            if (method.RetType != null)
+            if (method.HasReturn)
             {
                 source.Append("                return ");
                 source.AppendManagedToNativeVariantExpr("callRet",
-                    method.RetType.Value.TypeSymbol, method.RetType.Value.MarshalType);
+                    method.ReturnType, method.ReturnMarshalType);
                 source.Append(";\n");
             }
             else

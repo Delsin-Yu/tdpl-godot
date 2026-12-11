@@ -1,65 +1,47 @@
-using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Godot.SourceGenerators;
 
 [Generator]
-public class TrampolineCollectorDispatchGenerator : ISourceGenerator
+public class TrampolineCollectorDispatchGenerator : IIncrementalGenerator, ISourceGenerator
 {
+    public void Initialize(IncrementalGeneratorInitializationContext context)
+    {
+        var godotClasses = GodotScriptClassProvider.CreateProvider(context);
+
+        context.RegisterSourceOutput(
+            godotClasses.Combine(context.AnalyzerConfigOptionsProvider),
+            static (sourceProductionContext, input) => Generate(
+                new IncrementalGeneratorOutput(sourceProductionContext),
+                input.Left,
+                new AnalyzerConfigOptionsProviderSource(input.Right)));
+    }
+
     public void Initialize(GeneratorInitializationContext context)
     {
     }
 
     public void Execute(GeneratorExecutionContext context)
     {
-        INamedTypeSymbol[] godotClasses = context.Compilation
-                .GetGodotScriptClassDeclarations()
-            // Report and skip non-partial classes
-            .Where(x =>
-            {
-                if (x.cds.IsPartial())
-                {
-                    if (x.cds.IsNested() && !x.cds.AreAllOuterTypesPartial(out _))
-                    {
-                        return false;
-                    }
+        var output = new LegacyGeneratorOutput(context);
+        var options = new GeneratorExecutionContextOptions(context);
 
-                    return true;
-                }
-
-                return false;
-            })
-            .Select(x => x.symbol)
-            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-            .ToArray();
-
-        if (godotClasses.Length > 0)
-        {
-            foreach (var godotClass in godotClasses)
-            {
-                VisitGodotScriptClass(context, godotClass);
-            }
-        }
+        foreach (var classInfo in GodotScriptClassProvider.CreateClassInfos(context.Compilation, context.CancellationToken))
+            Generate(output, classInfo, options);
     }
 
-    private static void VisitGodotScriptClass(
-        GeneratorExecutionContext context,
-        INamedTypeSymbol symbol
+    private static void Generate(
+        IGodotGeneratorOutput output,
+        GodotScriptClassInfo classInfo,
+        IGodotGeneratorOptions options
     )
     {
-        INamespaceSymbol namespaceSymbol = symbol.ContainingNamespace;
-        string classNs = namespaceSymbol != null && !namespaceSymbol.IsGlobalNamespace
-            ? namespaceSymbol.FullQualifiedNameOmitGlobal()
-            : string.Empty;
-        bool hasNamespace = classNs.Length != 0;
+        string classNs = classInfo.ClassNamespace;
+        bool hasNamespace = classInfo.HasNamespace;
 
-        bool isInnerClass = symbol.ContainingType != null;
-
-        string uniqueHint = symbol.FullQualifiedNameOmitGlobal().SanitizeQualifiedNameForUniqueHint()
-                            + "_TrampolineCollectorDispatch.generated";
+        string uniqueHint = classInfo.HintNameBase + "_TrampolineCollectorDispatch.generated";
 
         var source = new StringBuilder();
 
@@ -74,34 +56,24 @@ public class TrampolineCollectorDispatchGenerator : ISourceGenerator
             source.Append(";\n\n");
         }
 
-        if (isInnerClass)
+        foreach (var containingType in classInfo.ContainingTypes)
         {
-            AppendPartialContainingTypeDeclarations(symbol.ContainingType);
-
-            void AppendPartialContainingTypeDeclarations(INamedTypeSymbol? containingType)
-            {
-                if (containingType == null)
-                    return;
-
-                AppendPartialContainingTypeDeclarations(containingType.ContainingType);
-
-                source.Append("partial ");
-                source.Append(containingType.GetDeclarationKeyword());
-                source.Append(" ");
-                source.Append(containingType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
-                source.Append("\n{\n");
-            }
+            source.Append("partial ");
+            source.Append(containingType.DeclarationKeyword);
+            source.Append(" ");
+            source.Append(containingType.MinimalQualifiedName);
+            source.Append("\n{\n");
         }
 
         source.Append("partial class ");
-        source.Append(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+        source.Append(classInfo.MinimalQualifiedName);
         source.Append("\n{\n");
 
         source.Append("#pragma warning disable CS0628 // Disable warning about redundant 'new' keyword\n");
         source.Append("#pragma warning disable CS0109")
             .Append(" // Disable warning about new protected member declared in sealed type\n");
 
-        source.Append("    ").Append(symbol.IsSealed ? "" : "protected ")
+        source.Append("    ").Append(classInfo.IsSealed ? "" : "protected ")
             .Append("internal new static partial class GodotInternal\n    {\n");
 
         const string CollectorType = "global::Godot.Bridge.TrampolineCollectors";
@@ -118,31 +90,31 @@ public class TrampolineCollectorDispatchGenerator : ISourceGenerator
             .Append("        public static void GetGodotClassTrampolines(")
             .Append(CollectorType).Append(" collectors, ").Append(OptionsType).Append(" options)\n        {\n");
 
-        if (!context.IsGodotSourceGeneratorDisabled("ScriptMethods"))
+        if (!options.IsGodotSourceGeneratorDisabled("ScriptMethods"))
         {
-            source.Append("            ").Append(symbol.FullQualifiedNameIncludeGlobal()).Append(".GodotInternal")
+            source.Append("            ").Append(classInfo.FullyQualifiedNameIncludeGlobal).Append(".GodotInternal")
                 .Append(".GetGodotMethodTrampolines(collectors.MethodTrampolineCollector);\n");
         }
 
-        if (!context.IsGodotSourceGeneratorDisabled("ScriptProperties"))
+        if (!options.IsGodotSourceGeneratorDisabled("ScriptProperties"))
         {
-            source.Append("            ").Append(symbol.FullQualifiedNameIncludeGlobal()).Append(".GodotInternal")
+            source.Append("            ").Append(classInfo.FullyQualifiedNameIncludeGlobal).Append(".GodotInternal")
                 .Append(".GetGodotPropertyTrampolines(collectors.PropertyTrampolineCollector);\n");
         }
 
-        if (!context.IsGodotSourceGeneratorDisabled("ScriptSignals"))
+        if (!options.IsGodotSourceGeneratorDisabled("ScriptSignals"))
         {
-            source.Append("            ").Append(symbol.FullQualifiedNameIncludeGlobal()).Append(".GodotInternal")
+            source.Append("            ").Append(classInfo.FullyQualifiedNameIncludeGlobal).Append(".GodotInternal")
                 .Append(".GetGodotRaiseSignalTrampolines(collectors.RaiseSignalTrampolineCollector);\n");
         }
 
-        var usableBaseType = symbol.GetClosestBaseTypeDeclaringGodotInternalMethod("GetGodotClassTrampolines");
+        var usableBaseType = classInfo.TrampolineBaseTypeFullName;
 
         if (usableBaseType != null)
         {
             source
                 .Append("            if (options.IncludeAncestors) {\n")
-                .Append("                ").Append(usableBaseType.FullQualifiedNameIncludeGlobal())
+                .Append("                ").Append(usableBaseType)
                 .Append(".GodotInternal.GetGodotClassTrampolines(collectors, options);\n")
                 .Append("            }\n");
         }
@@ -156,7 +128,7 @@ public class TrampolineCollectorDispatchGenerator : ISourceGenerator
         // When GodotSharp calls `GetNestedType("GodotInternal")`, that method returns a generic type definition,
         // even though we're calling it on a constructed generic type. This is an AOT-compatible workaround.
         // This workaround should no longer be needed once assemblies and generated code are trim-compatible.
-        if (symbol.IsGenericType)
+        if (classInfo.IsGenericType)
         {
             source.Append("#pragma warning disable CS0109 // Disable warning about redundant 'new' keyword\n");
             source.Append("    private new static global::System.Type GetGodotClassGodotInternalType()\n    {\n");
@@ -170,18 +142,11 @@ public class TrampolineCollectorDispatchGenerator : ISourceGenerator
 
         source.Append("}\n"); // partial class
 
-        if (isInnerClass)
+        for (int i = 0; i < classInfo.ContainingTypes.Length; i++)
         {
-            var containingType = symbol.ContainingType;
-
-            while (containingType != null)
-            {
-                source.Append("}\n"); // outer class
-
-                containingType = containingType.ContainingType;
-            }
+            source.Append("}\n"); // outer class
         }
 
-        context.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
+        output.AddSource(uniqueHint, SourceText.From(source.ToString(), Encoding.UTF8));
     }
 }

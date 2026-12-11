@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -28,6 +27,33 @@ namespace Godot.SourceGenerators
             => context.TryGetGlobalAnalyzerProperty("GodotSourceGenerators", out string? toggle) &&
                toggle != null &&
                toggle.Equals("disabled", StringComparison.OrdinalIgnoreCase);
+
+        public static bool TryGetGlobalAnalyzerProperty(
+            this AnalyzerConfigOptionsProvider optionsProvider, string property, out string? value
+        ) => optionsProvider.GlobalOptions
+            .TryGetValue("build_property." + property, out value);
+
+        public static bool AreGodotSourceGeneratorsDisabled(this AnalyzerConfigOptionsProvider optionsProvider)
+            => optionsProvider.TryGetGlobalAnalyzerProperty("GodotSourceGenerators", out string? toggle) &&
+               toggle != null &&
+               toggle.Equals("disabled", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsGodotToolsProject(this AnalyzerConfigOptionsProvider optionsProvider)
+            => optionsProvider.TryGetGlobalAnalyzerProperty("IsGodotToolsProject", out string? toggle) &&
+               toggle != null &&
+               toggle.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsGodotSourceGeneratorDisabled(this AnalyzerConfigOptionsProvider optionsProvider,
+            string generatorName) =>
+            optionsProvider.AreGodotSourceGeneratorsDisabled() ||
+            (optionsProvider.TryGetGlobalAnalyzerProperty("GodotDisabledSourceGenerators", out string? disabledGenerators) &&
+            disabledGenerators != null &&
+            disabledGenerators.Split(';').Contains(generatorName));
+
+        public static bool IsGodotEnableExportNullChecks(this AnalyzerConfigOptionsProvider optionsProvider)
+            => optionsProvider.TryGetGlobalAnalyzerProperty("GodotEnableExportNullChecks", out string? toggle) &&
+               toggle != null &&
+               toggle.Equals("true", StringComparison.OrdinalIgnoreCase);
 
         public static bool IsGodotToolsProject(this GeneratorExecutionContext context)
             => context.TryGetGlobalAnalyzerProperty("IsGodotToolsProject", out string? toggle) &&
@@ -108,60 +134,6 @@ namespace Godot.SourceGenerators
                 godotClassName = godotClassNameAttr.ConstructorArguments[0].Value?.ToString();
 
             return godotClassName ?? nativeType.Name;
-        }
-
-        private static bool TryGetGodotScriptClass(
-            this ClassDeclarationSyntax cds, Compilation compilation,
-            out INamedTypeSymbol? symbol
-        )
-        {
-            var sm = compilation.GetSemanticModel(cds.SyntaxTree);
-
-            var classTypeSymbol = sm.GetDeclaredSymbol(cds);
-
-            if (classTypeSymbol?.BaseType == null
-                || !classTypeSymbol.BaseType.InheritsFrom("GodotSharp", GodotClasses.GodotObject))
-            {
-                symbol = null;
-                return false;
-            }
-
-            symbol = classTypeSymbol;
-            return true;
-        }
-
-        public static IEnumerable<(ClassDeclarationSyntax cds, INamedTypeSymbol symbol)> SelectGodotScriptClasses(
-            this IEnumerable<ClassDeclarationSyntax> source,
-            Compilation compilation
-        )
-        {
-            foreach (var cds in source)
-            {
-                if (cds.TryGetGodotScriptClass(compilation, out var symbol))
-                    yield return (cds, symbol!);
-            }
-        }
-
-        private static readonly ConditionalWeakTable<Compilation, (ClassDeclarationSyntax cds, INamedTypeSymbol symbol)[]> _godotScriptClassDeclarationsCache =
-            new();
-
-        /// <summary>
-        /// Every Godot script class declaration in the compilation, resolved once and cached.
-        /// All of the generators receive the same <see cref="Compilation"/> instance, so without
-        /// this cache each of them repeated the whole syntax tree walk plus a semantic model
-        /// lookup per class declaration.
-        /// </summary>
-        public static (ClassDeclarationSyntax cds, INamedTypeSymbol symbol)[] GetGodotScriptClassDeclarations(
-            this Compilation compilation
-        )
-        {
-            return _godotScriptClassDeclarationsCache.GetValue(
-                compilation,
-                static compilation => compilation.SyntaxTrees
-                    .SelectMany(tree => tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
-                    .SelectGodotScriptClasses(compilation)
-                    .ToArray()
-            );
         }
 
         public static bool IsNested(this TypeDeclarationSyntax cds)
@@ -399,39 +371,6 @@ namespace Godot.SourceGenerators
 
                 if (methodData != null)
                     yield return methodData.Value;
-            }
-        }
-
-        public static IEnumerable<GodotPropertyData> WhereIsGodotCompatibleType(
-            this IEnumerable<IPropertySymbol> properties,
-            MarshalUtils.TypeCache typeCache
-        )
-        {
-            foreach (var property in properties)
-            {
-                var marshalType = MarshalUtils.ConvertManagedTypeToMarshalType(property.Type, typeCache);
-
-                if (marshalType == null)
-                    continue;
-
-                yield return new GodotPropertyData(property, marshalType.Value);
-            }
-        }
-
-        public static IEnumerable<GodotFieldData> WhereIsGodotCompatibleType(
-            this IEnumerable<IFieldSymbol> fields,
-            MarshalUtils.TypeCache typeCache
-        )
-        {
-            foreach (var field in fields)
-            {
-                // TODO: We should still restore read-only fields after reloading assembly. Two possible ways: reflection or turn RestoreGodotObjectData into a constructor overload.
-                var marshalType = MarshalUtils.ConvertManagedTypeToMarshalType(field.Type, typeCache);
-
-                if (marshalType == null)
-                    continue;
-
-                yield return new GodotFieldData(field, marshalType.Value);
             }
         }
 
