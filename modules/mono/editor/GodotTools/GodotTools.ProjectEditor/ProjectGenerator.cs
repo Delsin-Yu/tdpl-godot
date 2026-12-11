@@ -12,7 +12,7 @@ namespace GodotTools.ProjectEditor
     {
         public static string GodotSdkAttrValue => $"Godot.NET.Sdk/{GeneratedGodotNupkgsVersions.GodotNETSdk}";
 
-        public static string GodotMinimumRequiredTfm => "net10.0";
+        public static string GodotMinimumRequiredTfm => "net11.0";
 
         public static ProjectRootElement GenGameProject(string name)
         {
@@ -26,9 +26,9 @@ namespace GodotTools.ProjectEditor
             var mainGroup = root.AddPropertyGroup();
             mainGroup.AddProperty("TargetFramework", GodotMinimumRequiredTfm);
 
-            // Non-gradle builds require .NET 10 to match the jar libraries included in the export template.
-            var net10 = mainGroup.AddProperty("TargetFramework", "net10.0");
-            net10.Condition = " '$(GodotTargetPlatform)' == 'android' ";
+            // Non-gradle builds require .NET 11 to match the jar libraries included in the export template.
+            var net11 = mainGroup.AddProperty("TargetFramework", "net11.0");
+            net11.Condition = " '$(GodotTargetPlatform)' == 'android' ";
 
             mainGroup.AddProperty("EnableDynamicLoading", "true");
 

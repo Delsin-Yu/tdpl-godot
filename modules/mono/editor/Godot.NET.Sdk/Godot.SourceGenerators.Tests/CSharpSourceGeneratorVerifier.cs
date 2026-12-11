@@ -17,7 +17,7 @@ where TSourceGenerator : ISourceGenerator, new()
     {
         public Test()
         {
-            ReferenceAssemblies = Constants.Net100;
+            ReferenceAssemblies = Constants.Net110;
 
             SolutionTransforms.Add((Solution solution, ProjectId projectId) =>
             {
