@@ -755,6 +755,7 @@ class EditorInspector : public ScrollContainer {
 	GDCLASS(EditorInspector, ScrollContainer);
 
 	friend class EditorPropertyResource;
+	friend class EditorPropertyAssetReference;
 
 public:
 	struct PropertyClipboard {

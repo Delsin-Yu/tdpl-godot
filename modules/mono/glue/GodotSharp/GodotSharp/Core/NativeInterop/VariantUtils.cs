@@ -285,6 +285,25 @@ namespace Godot.NativeInterop
             return CreateFromArray((godot_array)fromGodot.NativeValue);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static godot_variant CreateFromAssetReference<T>(AssetReference<T> from)
+            where T : Resource
+            => CreateFromString(from.AssetUid);
+
+        public static godot_variant CreateFromSystemArrayOfAssetReference<T>(AssetReference<T>[]? from)
+            where T : Resource
+        {
+            if (from == null)
+                return default; // Nil
+            using var fromGodot = new Collections.Array();
+            fromGodot.Resize(from.Length);
+            for (int i = 0; i < from.Length; i++)
+            {
+                fromGodot[i] = Variant.CreateFrom(from[i].AssetUid);
+            }
+            return CreateFromArray((godot_array)fromGodot.NativeValue);
+        }
+
         public static godot_variant CreateFromArray(scoped in godot_array from)
         {
             NativeFuncs.godotsharp_variant_new_array(out godot_variant ret, from);
@@ -672,6 +691,18 @@ namespace Godot.NativeInterop
         {
             using var godotArray = NativeFuncs.godotsharp_variant_as_array(p_var);
             return Marshaling.ConvertNativeGodotArrayToSystemArrayOfGodotObjectType<T>(godotArray);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static AssetReference<T> ConvertToAssetReference<T>(in godot_variant p_var)
+            where T : Resource
+            => new AssetReference<T>(ConvertToString(p_var));
+
+        public static AssetReference<T>[] ConvertToSystemArrayOfAssetReference<T>(in godot_variant p_var)
+            where T : Resource
+        {
+            using var godotArray = NativeFuncs.godotsharp_variant_as_array(p_var);
+            return Marshaling.ConvertNativeGodotArrayToSystemArrayOfAssetReference<T>(godotArray);
         }
     }
 }

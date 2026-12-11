@@ -84,6 +84,7 @@ enum PropertyHint {
 	PROPERTY_HINT_INPUT_NAME,
 	PROPERTY_HINT_FILE_PATH,
 	PROPERTY_HINT_AUDIO_BUS,
+	PROPERTY_HINT_ASSET_REFERENCE, ///< a resource UID string referencing a specific resource type, e.g. "Texture2D".
 	PROPERTY_HINT_MAX,
 };
 

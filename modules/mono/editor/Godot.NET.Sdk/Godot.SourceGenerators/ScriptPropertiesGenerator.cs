@@ -800,6 +800,23 @@ namespace Godot.SourceGenerators
                 return true;
             }
 
+            if (variantType == VariantType.String && MarshalUtils.IsAssetReferenceType(type))
+            {
+                var targetType = ((INamedTypeSymbol)type).TypeArguments[0];
+                hint = PropertyHint.AssetReference;
+                if (targetType is INamedTypeSymbol targetNamedType &&
+                    targetNamedType.InheritsFrom("GodotSharp", GodotClasses.Resource))
+                {
+                    hintString = GetTypeName(targetNamedType);
+                }
+                else
+                {
+                    hintString = "Resource";
+                }
+
+                return true;
+            }
+
             if (variantType == VariantType.Object && type is INamedTypeSymbol memberNamedType)
             {
                 if (TryGetNodeOrResourceType(exportAttr, out hint, out hintString))

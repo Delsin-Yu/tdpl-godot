@@ -33,6 +33,7 @@
 #include "core/input/input.h"
 #include "core/io/marshalls.h"
 #include "core/io/resource_loader.h"
+#include "core/io/resource_uid.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "editor/docks/inspector_dock.h"
@@ -396,6 +397,8 @@ void EditorPropertyArray::update_property() {
 		String type_name;
 		if (subtype == Variant::OBJECT && (subtype_hint == PROPERTY_HINT_RESOURCE_TYPE || subtype_hint == PROPERTY_HINT_NODE_TYPE)) {
 			type_name = subtype_hint_string;
+		} else if (subtype == Variant::STRING && subtype_hint == PROPERTY_HINT_ASSET_REFERENCE) {
+			type_name = vformat("AssetReference<%s>", subtype_hint_string.is_empty() ? "Resource" : subtype_hint_string);
 		} else {
 			type_name = Variant::get_type_name(subtype);
 		}
@@ -633,12 +636,15 @@ bool EditorPropertyArray::_is_drop_valid(const Dictionary &p_drag_data) const {
 		return false;
 	}
 
+	const bool is_asset_ref = subtype == Variant::STRING && subtype_hint == PROPERTY_HINT_ASSET_REFERENCE;
 	String allowed_type = Variant::get_type_name(subtype);
 
 	// When the subtype is of type Object, an additional subtype may be specified in the hint string
 	// (e.g. Resource, Texture2D, ShaderMaterial, etc). We want the allowed type to be that, not just "Object".
-	if (subtype == Variant::OBJECT && !subtype_hint_string.is_empty()) {
+	if ((subtype == Variant::OBJECT || is_asset_ref) && !subtype_hint_string.is_empty()) {
 		allowed_type = subtype_hint_string;
+	} else if (is_asset_ref) {
+		allowed_type = "Resource";
 	}
 
 	Dictionary drag_data = p_drag_data;
@@ -648,6 +654,12 @@ bool EditorPropertyArray::_is_drop_valid(const Dictionary &p_drag_data) const {
 		PackedStringArray files = drag_data["files"];
 
 		for (const String &file : files) {
+			if (is_asset_ref) {
+				if (!EditorPropertyAssetReference::is_file_allowed(file, allowed_type)) {
+					return false;
+				}
+				continue;
+			}
 			int idx_in_dir;
 			const EditorFileSystemDirectory *dir = EditorFileSystem::get_singleton()->find_file(file, &idx_in_dir);
 			if (!dir) {
@@ -673,6 +685,9 @@ bool EditorPropertyArray::_is_drop_valid(const Dictionary &p_drag_data) const {
 		Ref<Resource> res = drag_data["resource"];
 		if (res.is_null()) {
 			return false;
+		}
+		if (is_asset_ref) {
+			return EditorPropertyAssetReference::is_resource_allowed(res, allowed_type);
 		}
 
 		StringName script_class;
@@ -761,6 +776,8 @@ void EditorPropertyArray::drop_data_fw(const Point2 &p_point, const Variant &p_d
 		array = array.duplicate();
 	}
 
+	const bool is_asset_ref = subtype == Variant::STRING && subtype_hint == PROPERTY_HINT_ASSET_REFERENCE;
+
 	if (drop_type == "files") {
 		PackedStringArray files = drag_data["files"];
 
@@ -768,9 +785,23 @@ void EditorPropertyArray::drop_data_fw(const Point2 &p_point, const Variant &p_d
 		for (int i = 0; i < files.size(); i++) {
 			const String &file = files[i];
 
-			Ref<Resource> res = ResourceLoader::load(file);
-			if (res.is_valid()) {
-				array.call("push_back", res);
+			if (is_asset_ref) {
+				String stored = file;
+				const ResourceUID::ID id = ResourceLoader::get_resource_uid(file);
+				if (id != ResourceUID::INVALID_ID) {
+					stored = ResourceUID::get_singleton()->id_to_text(id);
+				} else {
+					const String converted = ResourceUID::path_to_uid(file);
+					if (converted.begins_with("uid://")) {
+						stored = converted;
+					}
+				}
+				array.call("push_back", stored);
+			} else {
+				Ref<Resource> res = ResourceLoader::load(file);
+				if (res.is_valid()) {
+					array.call("push_back", res);
+				}
 			}
 		}
 
@@ -781,9 +812,27 @@ void EditorPropertyArray::drop_data_fw(const Point2 &p_point, const Variant &p_d
 		Ref<Resource> res = drag_data["resource"];
 
 		if (res.is_valid()) {
-			array.call("push_back", res);
+			if (is_asset_ref) {
+				const String path = res->get_path();
+				if (path.is_resource_file()) {
+					String stored = path;
+					const ResourceUID::ID id = ResourceLoader::get_resource_uid(path);
+					if (id != ResourceUID::INVALID_ID) {
+						stored = ResourceUID::get_singleton()->id_to_text(id);
+					} else {
+						const String converted = ResourceUID::path_to_uid(path);
+						if (converted.begins_with("uid://")) {
+							stored = converted;
+						}
+					}
+					array.call("push_back", stored);
+					emit_changed(get_edited_property(), array);
+				}
+			} else {
+				array.call("push_back", res);
 
-			emit_changed(get_edited_property(), array);
+				emit_changed(get_edited_property(), array);
+			}
 		}
 	}
 
@@ -1281,12 +1330,16 @@ void EditorPropertyDictionary::update_property() {
 		String key_subtype_name = "Variant";
 		if (key_subtype == Variant::OBJECT && (key_subtype_hint == PROPERTY_HINT_RESOURCE_TYPE || key_subtype_hint == PROPERTY_HINT_NODE_TYPE)) {
 			key_subtype_name = key_subtype_hint_string;
+		} else if (key_subtype == Variant::STRING && key_subtype_hint == PROPERTY_HINT_ASSET_REFERENCE) {
+			key_subtype_name = vformat("AssetReference<%s>", key_subtype_hint_string.is_empty() ? "Resource" : key_subtype_hint_string);
 		} else if (key_subtype != Variant::NIL) {
 			key_subtype_name = Variant::get_type_name(key_subtype);
 		}
 		String value_subtype_name = "Variant";
 		if (value_subtype == Variant::OBJECT && (value_subtype_hint == PROPERTY_HINT_RESOURCE_TYPE || value_subtype_hint == PROPERTY_HINT_NODE_TYPE)) {
 			value_subtype_name = value_subtype_hint_string;
+		} else if (value_subtype == Variant::STRING && value_subtype_hint == PROPERTY_HINT_ASSET_REFERENCE) {
+			value_subtype_name = vformat("AssetReference<%s>", value_subtype_hint_string.is_empty() ? "Resource" : value_subtype_hint_string);
 		} else if (value_subtype != Variant::NIL) {
 			value_subtype_name = Variant::get_type_name(value_subtype);
 		}
