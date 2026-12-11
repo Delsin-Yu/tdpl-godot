@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -139,6 +140,28 @@ namespace Godot.SourceGenerators
                 if (cds.TryGetGodotScriptClass(compilation, out var symbol))
                     yield return (cds, symbol!);
             }
+        }
+
+        private static readonly ConditionalWeakTable<Compilation, (ClassDeclarationSyntax cds, INamedTypeSymbol symbol)[]> _godotScriptClassDeclarationsCache =
+            new();
+
+        /// <summary>
+        /// Every Godot script class declaration in the compilation, resolved once and cached.
+        /// All of the generators receive the same <see cref="Compilation"/> instance, so without
+        /// this cache each of them repeated the whole syntax tree walk plus a semantic model
+        /// lookup per class declaration.
+        /// </summary>
+        public static (ClassDeclarationSyntax cds, INamedTypeSymbol symbol)[] GetGodotScriptClassDeclarations(
+            this Compilation compilation
+        )
+        {
+            return _godotScriptClassDeclarationsCache.GetValue(
+                compilation,
+                static compilation => compilation.SyntaxTrees
+                    .SelectMany(tree => tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+                    .SelectGodotScriptClasses(compilation)
+                    .ToArray()
+            );
         }
 
         public static bool IsNested(this TypeDeclarationSyntax cds)

@@ -416,8 +416,6 @@ namespace Godot.SourceGenerators
                 // We need a special case for GodotObjectOrDerived[], because it's not supported by VariantUtils.ConvertTo<T>
                 MarshalType.GodotObjectOrDerivedArray =>
                     source.Append(VariantUtils, ".ConvertToSystemArrayOfGodotObject<",
-                MarshalType.GodotObjectOrDerivedArray =>
-                    source.Append(VariantUtils, ".ConvertToSystemArrayOfGodotObject<",
                         ((IArrayTypeSymbol)typeSymbol).ElementType.FullQualifiedNameIncludeGlobal(), ">("),
                 MarshalType.AssetReference =>
                     source.Append(VariantUtils, ".ConvertToAssetReference<",
@@ -503,10 +501,10 @@ namespace Godot.SourceGenerators
                     source.Append(".AsGodotObjectArray<",
                         ((IArrayTypeSymbol)typeSymbol).ElementType.FullQualifiedNameIncludeGlobal(), ">()"),
                 MarshalType.AssetReference =>
-                    source.Append(inputExpr, ".AsAssetReference<",
+                    source.Append(".AsAssetReference<",
                         ((INamedTypeSymbol)typeSymbol).TypeArguments[0].FullQualifiedNameIncludeGlobal(), ">()"),
                 MarshalType.SystemArrayOfAssetReference =>
-                    source.Append(inputExpr, ".AsAssetReferenceArray<",
+                    source.Append(".AsAssetReferenceArray<",
                         ((INamedTypeSymbol)((IArrayTypeSymbol)typeSymbol).ElementType).TypeArguments[0].FullQualifiedNameIncludeGlobal(), ">()"),
                 // We need a special case for generic Godot collections and GodotObjectOrDerived[], because Variant.As<T> is slower
                 MarshalType.GodotGenericDictionary =>

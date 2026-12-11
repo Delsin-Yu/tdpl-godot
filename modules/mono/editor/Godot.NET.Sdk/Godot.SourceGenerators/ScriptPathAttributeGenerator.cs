@@ -35,22 +35,12 @@ namespace Godot.SourceGenerators
                 godotProjectDir = Encoding.UTF8.GetString(Convert.FromBase64String(godotProjectDir));
             }
 
-            Dictionary<INamedTypeSymbol, IEnumerable<ClassDeclarationSyntax>> godotClasses = context
-                .Compilation.SyntaxTrees
-                .SelectMany(tree =>
-                    tree.GetRoot().DescendantNodes()
-                        .OfType<ClassDeclarationSyntax>()
-                        // Ignore inner classes
-                        .Where(cds => !cds.IsNested())
-                        .SelectGodotScriptClasses(context.Compilation)
-                        // Report and skip non-partial classes
-                        .Where(x =>
-                        {
-                            if (x.cds.IsPartial())
-                                return true;
-                            return false;
-                        })
-                )
+            Dictionary<INamedTypeSymbol, IEnumerable<ClassDeclarationSyntax>> godotClasses = context.Compilation
+                .GetGodotScriptClassDeclarations()
+                // Ignore inner classes
+                .Where(x => !x.cds.IsNested())
+                // Report and skip non-partial classes
+                .Where(x => x.cds.IsPartial())
                 .Where(x =>
                     // Ignore classes whose name is not the same as the file name
                     Path.GetFileNameWithoutExtension(x.cds.SyntaxTree.FilePath) == x.symbol.Name)

@@ -19,29 +19,24 @@ namespace Godot.SourceGenerators
             if (context.IsGodotSourceGeneratorDisabled("ScriptSerialization"))
                 return;
 
-            INamedTypeSymbol[] godotClasses = context
-                .Compilation.SyntaxTrees
-                .SelectMany(tree =>
-                    tree.GetRoot().DescendantNodes()
-                        .OfType<ClassDeclarationSyntax>()
-                        .SelectGodotScriptClasses(context.Compilation)
-                        // Report and skip non-partial classes
-                        .Where(x =>
+            INamedTypeSymbol[] godotClasses = context.Compilation
+                .GetGodotScriptClassDeclarations()
+                // Report and skip non-partial classes
+                .Where(x =>
+                {
+                    if (x.cds.IsPartial())
+                    {
+                        if (x.cds.IsNested() && !x.cds.AreAllOuterTypesPartial(out _))
                         {
-                            if (x.cds.IsPartial())
-                            {
-                                if (x.cds.IsNested() && !x.cds.AreAllOuterTypesPartial(out _))
-                                {
-                                    return false;
-                                }
-
-                                return true;
-                            }
-
                             return false;
-                        })
-                        .Select(x => x.symbol)
-                )
+                        }
+
+                        return true;
+                    }
+
+                    return false;
+                })
+                .Select(x => x.symbol)
                 .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
                 .ToArray();
 
