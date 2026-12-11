@@ -150,11 +150,17 @@ namespace Godot.NativeInterop
 
                         if (typeof(GodotObject[]).IsAssignableFrom(type))
                             return Variant.Type.Array;
+
+                        if (typeof(IAssetReference).IsAssignableFrom(type.GetElementType()))
+                            return Variant.Type.Array;
                     }
                     else if (type.IsGenericType)
                     {
                         if (typeof(GodotObject).IsAssignableFrom(type))
                             return Variant.Type.Object;
+
+                        if (typeof(IAssetReference).IsAssignableFrom(type))
+                            return Variant.Type.String;
 
                         // We use `IsAssignableFrom` with our helper interfaces to detect generic Godot collections
                         // because `GetGenericTypeDefinition` is not supported in NativeAOT reflection-free mode.
@@ -414,6 +420,23 @@ namespace Godot.NativeInterop
 
             for (int i = 0; i < length; i++)
                 ret[i] = array[i].AsRid();
+
+            return ret;
+        }
+
+        internal static AssetReference<T>[] ConvertNativeGodotArrayToSystemArrayOfAssetReference<T>(in godot_array p_array)
+            where T : Resource
+        {
+            using var array = Collections.Array.CreateTakingOwnershipOfDisposableValue(
+                NativeFuncs.godotsharp_array_new_copy(p_array));
+
+            int length = array.Count;
+            if (length == 0)
+                return Array.Empty<AssetReference<T>>();
+
+            var ret = new AssetReference<T>[length];
+            for (int i = 0; i < length; i++)
+                ret[i] = new AssetReference<T>(array[i].AsString());
 
             return ret;
         }

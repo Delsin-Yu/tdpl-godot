@@ -789,6 +789,79 @@ public:
 	EditorPropertyResource();
 };
 
+class EditorPropertyAssetReference : public EditorProperty {
+	GDCLASS(EditorPropertyAssetReference, EditorProperty);
+
+	enum MenuOption {
+		MENU_QUICK_LOAD,
+		MENU_EDIT,
+		MENU_SAVE,
+		MENU_SHOW_IN_FILESYSTEM,
+		MENU_COPY_PATH,
+		MENU_COPY_UID,
+		MENU_CLEAR,
+	};
+
+	String base_type = "Resource";
+	String current_preview_path;
+	bool dropping = false;
+	bool use_sub_inspector = true;
+	bool opened_editor = false;
+	bool user_opened_editor = false;
+
+	EditorInspector *sub_inspector = nullptr;
+	Ref<Resource> edited_resource;
+
+	Button *assign_button = nullptr;
+	Button *edit_button = nullptr;
+	PopupMenu *edit_menu = nullptr;
+
+	void _assign_button_pressed();
+	void _assign_button_draw();
+	void _edit_button_pressed();
+	void _edit_menu_id_pressed(int p_id);
+	void _quick_open_selected(const String &p_path);
+	void _assign_path(const String &p_path);
+	void _preview_ready(const String &p_path, const Ref<Texture2D> &p_preview, const Ref<Texture2D> &p_small_preview);
+	void _filesystem_changed();
+	void _update_menu();
+	void _close_sub_inspector();
+	void _open_editor_pressed();
+	void _sub_inspector_property_keyed(const String &p_property, const Variant &p_value, bool p_advance);
+	void _sub_inspector_resource_selected(const Ref<Resource> &p_resource, const String &p_property);
+	void _sub_inspector_object_id_selected(int p_id);
+	bool _should_stop_editing() const;
+	String _resolve_current_path(bool *r_missing = nullptr) const;
+	bool _is_drop_valid(const Variant &p_data) const;
+
+	Variant _get_drag_data_fw(const Point2 &p_point, Control *p_from);
+	bool _can_drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) const;
+	void _drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from);
+
+protected:
+	virtual void _set_read_only(bool p_read_only) override;
+	void _notification(int p_what);
+	static void _bind_methods();
+
+public:
+	static bool is_type_allowed(const String &p_type_name, const String &p_script_class, const String &p_base_type);
+	static bool is_file_allowed(const String &p_file_path, const String &p_base_type);
+	static bool is_resource_allowed(const Ref<Resource> &p_resource, const String &p_base_type);
+
+	virtual void update_property() override;
+	void setup(const String &p_base_type);
+	void set_use_sub_inspector(bool p_enable);
+	void fold_resource();
+
+	virtual void collapse_all_folding() override;
+	virtual void expand_all_folding() override;
+	virtual void expand_revertable() override;
+	virtual void set_keying(bool p_keying) override;
+	virtual bool is_colored(ColorationMode p_mode) override;
+
+	EditorPropertyAssetReference();
+};
+
 ///////////////////////////////////////////////////
 /// \brief The EditorInspectorDefaultPlugin class
 ///

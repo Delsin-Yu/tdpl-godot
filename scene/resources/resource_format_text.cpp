@@ -932,6 +932,11 @@ void ResourceLoaderText::get_dependencies(Ref<FileAccess> p_f, List<String> *p_d
 	ignore_resource_parsing = true;
 	ERR_FAIL_COND(error != OK);
 
+	HashSet<ResourceUID::ID> seen_uids;
+	if (res_uid != ResourceUID::INVALID_ID) {
+		seen_uids.insert(res_uid);
+	}
+
 	while (next_tag.name == "ext_resource") {
 		if (!next_tag.fields.has("type")) {
 			error = ERR_FILE_CORRUPT;
@@ -959,6 +964,7 @@ void ResourceLoaderText::get_dependencies(Ref<FileAccess> p_f, List<String> *p_d
 			if (uid != ResourceUID::INVALID_ID) {
 				fallback_path = path; // Used by Dependency Editor, in case uid path fails.
 				path = ResourceUID::get_singleton()->id_to_text(uid);
+				seen_uids.insert(uid);
 				using_uid = true;
 			}
 		}
@@ -988,6 +994,70 @@ void ResourceLoaderText::get_dependencies(Ref<FileAccess> p_f, List<String> *p_d
 			_printerr();
 			error = ERR_FILE_CORRUPT;
 			return;
+		}
+	}
+
+	// Scan remaining quoted "uid://..." references (e.g. AssetReference<T> and UID-backed string properties)
+	// so export dependency tracking and View Owners include weak UID references without preloading at runtime.
+	if (p_f.is_valid()) {
+		p_f->seek(0);
+		const String full_text = p_f->get_as_utf8_string();
+		int search_pos = 0;
+		const String prefix = "\"uid://";
+		while ((search_pos = full_text.find(prefix, search_pos)) != -1) {
+			const int uid_start = search_pos + 1; // Skip opening quote.
+			const int close_quote = full_text.find_char('"', uid_start);
+			if (close_quote == -1) {
+				break;
+			}
+			search_pos = close_quote + 1;
+
+			const int uid_len = close_quote - uid_start;
+			if (uid_len <= 6 || uid_len > 64) {
+				continue;
+			}
+
+			bool valid_chars = true;
+			for (int i = uid_start + 6; i < close_quote; i++) {
+				const char32_t c = full_text[i];
+				if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+					valid_chars = false;
+					break;
+				}
+			}
+			if (!valid_chars) {
+				continue;
+			}
+
+			const String uid_str = full_text.substr(uid_start, uid_len);
+			const ResourceUID::ID uid = ResourceUID::get_singleton()->text_to_id(uid_str);
+			if (uid == ResourceUID::INVALID_ID || seen_uids.has(uid)) {
+				continue;
+			}
+			const String canonical_uid = ResourceUID::get_singleton()->id_to_text(uid);
+			if (canonical_uid != uid_str) {
+				continue;
+			}
+
+			seen_uids.insert(uid);
+
+			String dep = canonical_uid;
+			if (p_add_types) {
+				String dep_type = "Resource";
+				String resolved_path;
+				if (ResourceUID::get_singleton()->has_id(uid)) {
+					resolved_path = ResourceUID::get_singleton()->get_id_path(uid);
+					const String detected_type = ResourceLoader::get_resource_type(resolved_path);
+					if (!detected_type.is_empty()) {
+						dep_type = detected_type;
+					}
+				}
+				dep += "::" + dep_type;
+				if (!resolved_path.is_empty()) {
+					dep += "::" + resolved_path;
+				}
+			}
+			p_dependencies->push_back(dep);
 		}
 	}
 }

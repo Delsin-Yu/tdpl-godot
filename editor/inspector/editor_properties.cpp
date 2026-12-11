@@ -34,20 +34,25 @@
 #include "core/input/input_map.h"
 #include "core/io/marshalls.h"
 #include "core/io/resource_loader.h"
+#include "core/io/resource_uid.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/string/translation_server.h"
+#include "editor/docks/filesystem_dock.h"
 #include "editor/docks/inspector_dock.h"
 #include "editor/docks/scene_tree_dock.h"
 #include "editor/editor_node.h"
 #include "editor/editor_string_names.h"
+#include "editor/file_system/editor_file_system.h"
 #include "editor/gui/create_dialog.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/gui/editor_quick_open_dialog.h"
 #include "editor/gui/editor_spin_slider.h"
 #include "editor/gui/editor_variant_type_selectors.h"
 #include "editor/inspector/editor_properties_array_dict.h"
 #include "editor/inspector/editor_properties_vector.h"
 #include "editor/inspector/editor_resource_picker.h"
+#include "editor/inspector/editor_resource_preview.h"
 #include "editor/inspector/property_selector.h"
 #include "editor/scene/scene_tree_editor.h"
 #include "editor/script/syntax_highlighters.h"
@@ -3819,6 +3824,686 @@ EditorPropertyResource::EditorPropertyResource() {
 	has_borders = true;
 }
 
+/////////////////// ASSET REFERENCE /////////////////////
+
+bool EditorPropertyAssetReference::is_type_allowed(const String &p_type_name, const String &p_script_class, const String &p_base_type) {
+	if (p_type_name.is_empty() && p_script_class.is_empty()) {
+		return false;
+	}
+
+	const String effective_base = p_base_type.is_empty() ? "Resource" : p_base_type;
+	const Vector<String> parts = effective_base.split(",", false);
+	bool matched_include = false;
+	bool has_include = false;
+
+	auto matches_type = [&](const String &p_target) -> bool {
+		if (!p_type_name.is_empty() && (p_type_name == p_target || ClassDB::is_parent_class(p_type_name, p_target))) {
+			return true;
+		}
+		if (!p_script_class.is_empty() && (p_script_class == p_target || EditorNode::get_editor_data().script_class_is_parent(p_script_class, p_target))) {
+			return true;
+		}
+		return false;
+	};
+
+	for (const String &raw_part : parts) {
+		const String part = raw_part.strip_edges();
+		if (part.is_empty()) {
+			continue;
+		}
+		if (part.begins_with("-")) {
+			const String excluded = part.substr(1).strip_edges();
+			if (!excluded.is_empty() && matches_type(excluded)) {
+				return false;
+			}
+		} else {
+			has_include = true;
+			if (matches_type(part)) {
+				matched_include = true;
+			}
+		}
+	}
+
+	return !has_include || matched_include;
+}
+
+bool EditorPropertyAssetReference::is_file_allowed(const String &p_file_path, const String &p_base_type) {
+	if (p_file_path.is_empty() || !p_file_path.is_resource_file()) {
+		return false;
+	}
+
+	String ftype;
+	String script_class;
+	if (EditorFileSystem::get_singleton()) {
+		int idx_in_dir = -1;
+		const EditorFileSystemDirectory *dir = EditorFileSystem::get_singleton()->find_file(p_file_path, &idx_in_dir);
+		if (dir && idx_in_dir >= 0) {
+			ftype = dir->get_file_type(idx_in_dir);
+			script_class = dir->get_file_resource_script_class(idx_in_dir);
+		}
+	}
+	if (ftype.is_empty() && script_class.is_empty()) {
+		ftype = ResourceLoader::get_resource_type(p_file_path);
+	}
+
+	return is_type_allowed(ftype, script_class, p_base_type);
+}
+
+bool EditorPropertyAssetReference::is_resource_allowed(const Ref<Resource> &p_resource, const String &p_base_type) {
+	if (p_resource.is_null()) {
+		return false;
+	}
+	const String res_path = p_resource->get_path();
+	if (!res_path.is_resource_file()) {
+		return false;
+	}
+
+	const String res_type = p_resource->get_class();
+	String script_class;
+	if (p_resource->get_script()) {
+		script_class = EditorNode::get_singleton()->get_object_custom_type_name(p_resource->get_script());
+	}
+	return is_type_allowed(res_type, script_class, p_base_type);
+}
+
+void EditorPropertyAssetReference::_set_read_only(bool p_read_only) {
+	if (edit_button) {
+		edit_button->set_disabled(false);
+	}
+	if (sub_inspector) {
+		sub_inspector->set_read_only(p_read_only);
+	}
+	update_property();
+}
+
+void EditorPropertyAssetReference::_close_sub_inspector() {
+	if (sub_inspector) {
+		set_bottom_editor(nullptr);
+		memdelete(sub_inspector);
+		sub_inspector = nullptr;
+	}
+	edited_resource.unref();
+	if (assign_button && assign_button->is_toggle_mode()) {
+		assign_button->set_pressed_no_signal(false);
+	}
+	if (opened_editor) {
+		EditorNode::get_singleton()->hide_unused_editors();
+		opened_editor = false;
+	}
+}
+
+void EditorPropertyAssetReference::_open_editor_pressed() {
+	if (edited_resource.is_valid()) {
+		EditorNode::get_singleton()->edit_item(edited_resource.ptr(), this, user_opened_editor);
+	}
+}
+
+void EditorPropertyAssetReference::_sub_inspector_property_keyed(const String &p_property, const Variant &p_value, bool p_advance) {
+	const Variant args[3] = { String(get_edited_property()) + ":" + p_property, p_value, p_advance };
+	const Variant *argp[3] = { &args[0], &args[1], &args[2] };
+	emit_signalp(SNAME("property_keyed_with_value"), argp, 3);
+}
+
+void EditorPropertyAssetReference::_sub_inspector_resource_selected(const Ref<Resource> &p_resource, const String &p_property) {
+	emit_signal(SNAME("resource_selected"), String(get_edited_property()) + ":" + p_property, p_resource);
+}
+
+void EditorPropertyAssetReference::_sub_inspector_object_id_selected(int p_id) {
+	emit_signal(SNAME("object_id_selected"), get_edited_property(), p_id);
+}
+
+bool EditorPropertyAssetReference::_should_stop_editing() const {
+	return !assign_button || !assign_button->is_pressed();
+}
+
+String EditorPropertyAssetReference::_resolve_current_path(bool *r_missing) const {
+	if (r_missing) {
+		*r_missing = false;
+	}
+	const String raw_val = get_edited_property_value();
+	if (raw_val.is_empty()) {
+		return String();
+	}
+	if (raw_val.begins_with("uid://")) {
+		const ResourceUID::ID id = ResourceUID::get_singleton()->text_to_id(raw_val);
+		if (id != ResourceUID::INVALID_ID && ResourceUID::get_singleton()->has_id(id)) {
+			return ResourceUID::get_singleton()->get_id_path(id);
+		}
+		if (r_missing) {
+			*r_missing = true;
+		}
+		return String();
+	}
+	if (!ResourceLoader::exists(raw_val)) {
+		if (r_missing) {
+			*r_missing = true;
+		}
+	}
+	return raw_val;
+}
+
+void EditorPropertyAssetReference::_assign_path(const String &p_path) {
+	if (is_read_only()) {
+		return;
+	}
+	if (p_path.is_empty()) {
+		emit_changed(get_edited_property(), String());
+		return;
+	}
+
+	String stored = p_path;
+	const ResourceUID::ID id = ResourceLoader::get_resource_uid(p_path);
+	if (id != ResourceUID::INVALID_ID) {
+		stored = ResourceUID::get_singleton()->id_to_text(id);
+	} else {
+		const String converted = ResourceUID::path_to_uid(p_path);
+		if (converted.begins_with("uid://")) {
+			stored = converted;
+		} else {
+			WARN_PRINT(vformat("AssetReference: Resource '%s' does not have a valid UID yet; storing path instead.", p_path));
+		}
+	}
+
+	emit_changed(get_edited_property(), stored);
+}
+
+void EditorPropertyAssetReference::_quick_open_selected(const String &p_path) {
+	if (!is_file_allowed(p_path, base_type)) {
+		return;
+	}
+	_assign_path(p_path);
+}
+
+void EditorPropertyAssetReference::_assign_button_pressed() {
+	bool missing = false;
+	const String resolved_path = _resolve_current_path(&missing);
+	if (!resolved_path.is_empty() && !missing) {
+		if (use_sub_inspector && get_edited_object()) {
+			const bool unfold = !get_edited_object()->editor_is_section_unfolded(get_edited_property());
+			get_edited_object()->editor_set_section_unfold(get_edited_property(), unfold);
+			user_opened_editor = unfold;
+			update_property();
+		} else if (!is_checkable() || is_checked()) {
+			Ref<Resource> res = ResourceLoader::load(resolved_path);
+			if (res.is_valid()) {
+				emit_signal(SNAME("resource_selected"), get_edited_property(), res);
+			}
+		}
+		return;
+	}
+
+	if (is_read_only()) {
+		return;
+	}
+
+	EditorQuickOpenDialog *quick_open = EditorNode::get_singleton()->get_quick_open_dialog();
+	Vector<StringName> base_types;
+	for (const String &raw_part : base_type.split(",", false)) {
+		const String part = raw_part.strip_edges();
+		if (!part.is_empty() && !part.begins_with("-")) {
+			base_types.push_back(part);
+		}
+	}
+	if (base_types.is_empty()) {
+		base_types.push_back(SNAME("Resource"));
+	}
+	quick_open->popup_dialog(base_types, callable_mp(this, &EditorPropertyAssetReference::_quick_open_selected));
+}
+
+void EditorPropertyAssetReference::_assign_button_draw() {
+	if (dropping) {
+		const Color color = get_theme_color(SNAME("accent_color"), EditorStringName(Editor));
+		assign_button->draw_rect(Rect2(Point2(), assign_button->get_size()), color, false);
+	}
+}
+
+void EditorPropertyAssetReference::_update_menu() {
+	edit_menu->clear();
+
+	const String raw_val = get_edited_property_value();
+	bool missing = false;
+	const String resolved_path = _resolve_current_path(&missing);
+	const bool has_value = !raw_val.is_empty();
+	const bool has_valid_path = !resolved_path.is_empty() && !missing;
+
+	edit_menu->add_icon_item(get_editor_theme_icon(SNAME("Load")), TTR("Quick Load..."), MENU_QUICK_LOAD);
+	edit_menu->set_item_disabled(edit_menu->get_item_index(MENU_QUICK_LOAD), is_read_only());
+
+	if (has_value) {
+		edit_menu->add_separator();
+		edit_menu->add_icon_item(get_editor_theme_icon(SNAME("Edit")), TTR("Edit"), MENU_EDIT);
+		edit_menu->set_item_disabled(edit_menu->get_item_index(MENU_EDIT), !has_valid_path);
+
+		edit_menu->add_icon_item(get_editor_theme_icon(SNAME("Save")), TTR("Save"), MENU_SAVE);
+		edit_menu->set_item_disabled(edit_menu->get_item_index(MENU_SAVE), !has_valid_path || edited_resource.is_null());
+
+		edit_menu->add_icon_item(get_editor_theme_icon(SNAME("ShowInFileSystem")), TTR("Show in FileSystem"), MENU_SHOW_IN_FILESYSTEM);
+		edit_menu->set_item_disabled(edit_menu->get_item_index(MENU_SHOW_IN_FILESYSTEM), !has_valid_path);
+
+		edit_menu->add_icon_item(get_editor_theme_icon(SNAME("ActionCopy")), TTR("Copy Path"), MENU_COPY_PATH);
+		edit_menu->set_item_disabled(edit_menu->get_item_index(MENU_COPY_PATH), !has_valid_path);
+
+		edit_menu->add_icon_item(get_editor_theme_icon(SNAME("Instance")), TTR("Copy UID"), MENU_COPY_UID);
+
+		edit_menu->add_separator();
+		edit_menu->add_icon_item(get_editor_theme_icon(SNAME("Clear")), TTR("Clear"), MENU_CLEAR);
+		edit_menu->set_item_disabled(edit_menu->get_item_index(MENU_CLEAR), is_read_only());
+	}
+}
+
+void EditorPropertyAssetReference::_edit_button_pressed() {
+	_update_menu();
+	const Rect2 rect = edit_button->get_screen_rect();
+	edit_menu->reset_size();
+	edit_menu->set_position(Vector2(rect.get_end().x - edit_menu->get_size().x, rect.get_end().y));
+	edit_menu->popup();
+}
+
+void EditorPropertyAssetReference::_edit_menu_id_pressed(int p_id) {
+	switch (p_id) {
+		case MENU_QUICK_LOAD: {
+			if (is_read_only()) {
+				return;
+			}
+			EditorQuickOpenDialog *quick_open = EditorNode::get_singleton()->get_quick_open_dialog();
+			Vector<StringName> base_types;
+			for (const String &raw_part : base_type.split(",", false)) {
+				const String part = raw_part.strip_edges();
+				if (!part.is_empty() && !part.begins_with("-")) {
+					base_types.push_back(part);
+				}
+			}
+			if (base_types.is_empty()) {
+				base_types.push_back(SNAME("Resource"));
+			}
+			quick_open->popup_dialog(base_types, callable_mp(this, &EditorPropertyAssetReference::_quick_open_selected));
+		} break;
+		case MENU_EDIT: {
+			bool missing = false;
+			const String resolved_path = _resolve_current_path(&missing);
+			if (!resolved_path.is_empty() && !missing) {
+				Ref<Resource> res = edited_resource.is_valid() && edited_resource->get_path() == resolved_path
+						? edited_resource
+						: ResourceLoader::load(resolved_path);
+				if (res.is_valid()) {
+					emit_signal(SNAME("resource_selected"), get_edited_property(), res);
+				}
+			}
+		} break;
+		case MENU_SAVE: {
+			if (edited_resource.is_valid() && edited_resource->get_path().is_resource_file()) {
+				EditorNode::get_singleton()->save_resource(edited_resource);
+			}
+		} break;
+		case MENU_SHOW_IN_FILESYSTEM: {
+			bool missing = false;
+			const String resolved_path = _resolve_current_path(&missing);
+			if (!resolved_path.is_empty() && !missing && FileSystemDock::get_singleton()) {
+				FileSystemDock::get_singleton()->navigate_to_path(resolved_path);
+			}
+		} break;
+		case MENU_COPY_PATH: {
+			bool missing = false;
+			const String resolved_path = _resolve_current_path(&missing);
+			if (!resolved_path.is_empty() && !missing) {
+				DisplayServer::get_singleton()->clipboard_set(resolved_path);
+			}
+		} break;
+		case MENU_COPY_UID: {
+			const String raw_val = get_edited_property_value();
+			if (!raw_val.is_empty()) {
+				DisplayServer::get_singleton()->clipboard_set(raw_val);
+			}
+		} break;
+		case MENU_CLEAR: {
+			_assign_path(String());
+		} break;
+	}
+}
+
+void EditorPropertyAssetReference::_preview_ready(const String &p_path, const Ref<Texture2D> &p_preview, const Ref<Texture2D> &p_small_preview) {
+	if (p_path != current_preview_path) {
+		return;
+	}
+	if (p_small_preview.is_valid()) {
+		assign_button->set_button_icon(p_small_preview);
+	} else if (p_preview.is_valid()) {
+		assign_button->set_button_icon(p_preview);
+	}
+}
+
+void EditorPropertyAssetReference::_filesystem_changed() {
+	if (!is_inside_tree() || !get_edited_object()) {
+		return;
+	}
+	const String raw_val = get_edited_property_value();
+	if (!raw_val.is_empty()) {
+		update_property();
+	}
+}
+
+bool EditorPropertyAssetReference::_is_drop_valid(const Variant &p_data) const {
+	if (is_read_only() || p_data.get_type() != Variant::DICTIONARY) {
+		return false;
+	}
+	const Dictionary drag_data = p_data;
+	if (drag_data.get("source_asset_ref", ObjectID()) == get_instance_id()) {
+		return false;
+	}
+
+	const String drop_type = drag_data.get("type", "");
+	if (drop_type == "files") {
+		const PackedStringArray files = drag_data.get("files", PackedStringArray());
+		return files.size() == 1 && is_file_allowed(files[0], base_type);
+	}
+	if (drop_type == "resource") {
+		const Ref<Resource> res = drag_data.get("resource", Ref<Resource>());
+		return is_resource_allowed(res, base_type);
+	}
+	return false;
+}
+
+Variant EditorPropertyAssetReference::_get_drag_data_fw(const Point2 &p_point, Control *p_from) {
+	bool missing = false;
+	const String resolved_path = _resolve_current_path(&missing);
+	if (resolved_path.is_empty() || missing) {
+		return Variant();
+	}
+	Dictionary drag_data;
+	drag_data["type"] = "files";
+	PackedStringArray files;
+	files.push_back(resolved_path);
+	drag_data["files"] = files;
+	drag_data["source_asset_ref"] = get_instance_id();
+	return drag_data;
+}
+
+bool EditorPropertyAssetReference::_can_drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) const {
+	return _is_drop_valid(p_data);
+}
+
+void EditorPropertyAssetReference::_drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) {
+	if (!_is_drop_valid(p_data)) {
+		return;
+	}
+	const Dictionary drag_data = p_data;
+	const String drop_type = drag_data.get("type", "");
+	if (drop_type == "files") {
+		const PackedStringArray files = drag_data.get("files", PackedStringArray());
+		if (files.size() == 1) {
+			_assign_path(files[0]);
+		}
+	} else if (drop_type == "resource") {
+		const Ref<Resource> res = drag_data.get("resource", Ref<Resource>());
+		if (res.is_valid()) {
+			_assign_path(res->get_path());
+		}
+	}
+}
+
+void EditorPropertyAssetReference::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			if (EditorFileSystem::get_singleton() && !EditorFileSystem::get_singleton()->is_connected("filesystem_changed", callable_mp(this, &EditorPropertyAssetReference::_filesystem_changed))) {
+				EditorFileSystem::get_singleton()->connect("filesystem_changed", callable_mp(this, &EditorPropertyAssetReference::_filesystem_changed));
+			}
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			if (EditorFileSystem::get_singleton() && EditorFileSystem::get_singleton()->is_connected("filesystem_changed", callable_mp(this, &EditorPropertyAssetReference::_filesystem_changed))) {
+				EditorFileSystem::get_singleton()->disconnect("filesystem_changed", callable_mp(this, &EditorPropertyAssetReference::_filesystem_changed));
+			}
+			const EditorInspector *ei = get_parent_inspector();
+			const EditorInspector *main_ei = InspectorDock::get_inspector_singleton();
+			if (ei && main_ei && ei != main_ei && !main_ei->is_ancestor_of(ei)) {
+				fold_resource();
+			}
+		} break;
+		case NOTIFICATION_THEME_CHANGED: {
+			edit_button->set_button_icon(get_editor_theme_icon(SNAME("GuiTabMenuHl")));
+			if (is_inside_tree() && get_edited_object()) {
+				update_property();
+			}
+		} break;
+		case NOTIFICATION_DRAG_BEGIN: {
+			if (_is_drop_valid(get_viewport()->gui_get_drag_data())) {
+				dropping = true;
+				assign_button->queue_redraw();
+			}
+		} break;
+		case NOTIFICATION_DRAG_END: {
+			if (dropping) {
+				dropping = false;
+				assign_button->queue_redraw();
+			}
+		} break;
+	}
+}
+
+void EditorPropertyAssetReference::update_property() {
+	if (!get_edited_object()) {
+		return;
+	}
+	current_preview_path = String();
+	assign_button->remove_theme_color_override(SceneStringName(font_color));
+
+	const String raw_val = get_edited_property_value();
+	if (raw_val.is_empty()) {
+		_close_sub_inspector();
+		assign_button->set_toggle_mode(false);
+		assign_button->set_button_icon(Ref<Texture2D>());
+		assign_button->set_text(TTR("<empty>"));
+		assign_button->set_tooltip_text(vformat("%s: AssetReference<%s>", TTR("Type"), base_type));
+		user_opened_editor = false;
+		return;
+	}
+
+	bool missing = false;
+	const String resolved_path = _resolve_current_path(&missing);
+	if (missing) {
+		_close_sub_inspector();
+		assign_button->set_toggle_mode(false);
+		assign_button->set_button_icon(get_editor_theme_icon(SNAME("StatusWarning")));
+		assign_button->set_text(vformat("%s (%s)", TTR("Missing"), raw_val));
+		assign_button->add_theme_color_override(SceneStringName(font_color), get_theme_color(SNAME("error_color"), EditorStringName(Editor)));
+		assign_button->set_tooltip_text(vformat("%s\nUID: %s\n%s: AssetReference<%s>", TTR("Referenced asset could not be found."), raw_val, TTR("Type"), base_type));
+		user_opened_editor = false;
+		return;
+	}
+
+	assign_button->set_text(resolved_path.get_file());
+	assign_button->set_tooltip_text(vformat("%s\nUID: %s\n%s: AssetReference<%s>", resolved_path, raw_val, TTR("Type"), base_type));
+
+	String icon_class = base_type.get_slicec(',', 0).strip_edges();
+	if (EditorFileSystem::get_singleton()) {
+		int idx_in_dir = -1;
+		const EditorFileSystemDirectory *dir = EditorFileSystem::get_singleton()->find_file(resolved_path, &idx_in_dir);
+		if (dir && idx_in_dir >= 0) {
+			const String script_class = dir->get_file_resource_script_class(idx_in_dir);
+			const String ftype = dir->get_file_type(idx_in_dir);
+			if (!script_class.is_empty()) {
+				icon_class = script_class;
+			} else if (!ftype.is_empty()) {
+				icon_class = ftype;
+			}
+		}
+	}
+	assign_button->set_button_icon(EditorNode::get_singleton()->get_class_icon(icon_class, "Resource"));
+
+	if (EditorResourcePreview::get_singleton()) {
+		current_preview_path = resolved_path;
+		EditorResourcePreview::get_singleton()->queue_resource_preview(resolved_path, callable_mp(this, &EditorPropertyAssetReference::_preview_ready));
+	}
+
+	if (use_sub_inspector) {
+		if (!assign_button->is_toggle_mode()) {
+			assign_button->set_toggle_mode(true);
+		}
+
+		const bool unfolded = get_edited_object()->editor_is_section_unfolded(get_edited_property());
+		if (unfolded) {
+			if (edited_resource.is_null() || edited_resource->get_path() != resolved_path) {
+				edited_resource = ResourceLoader::load(resolved_path);
+			}
+
+			if (edited_resource.is_valid()) {
+				if (!sub_inspector) {
+					sub_inspector = memnew(EditorInspector);
+					sub_inspector->set_vertical_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+					sub_inspector->set_use_doc_hints(true);
+
+					EditorInspector *parent_inspector = get_parent_inspector();
+					if (parent_inspector) {
+						sub_inspector->set_root_inspector(parent_inspector->get_root_inspector());
+						sub_inspector->register_text_enter(parent_inspector->search_box);
+					}
+
+					if (InspectorDock::get_singleton()) {
+						sub_inspector->set_property_name_style(InspectorDock::get_singleton()->get_property_name_style());
+					}
+
+					sub_inspector->connect("property_keyed", callable_mp(this, &EditorPropertyAssetReference::_sub_inspector_property_keyed));
+					sub_inspector->connect("resource_selected", callable_mp(this, &EditorPropertyAssetReference::_sub_inspector_resource_selected));
+					sub_inspector->connect("object_id_selected", callable_mp(this, &EditorPropertyAssetReference::_sub_inspector_object_id_selected));
+					sub_inspector->set_keying(is_keying());
+					sub_inspector->set_read_only(is_read_only());
+					sub_inspector->set_use_folding(is_using_folding());
+
+					sub_inspector->set_draw_focus_border(false);
+					sub_inspector->set_focus_mode(FocusMode::FOCUS_NONE);
+
+					add_child(sub_inspector);
+					set_bottom_editor(sub_inspector);
+
+					assign_button->set_pressed_no_signal(true);
+
+					Array editor_list;
+					for (int i = 0; i < EditorNode::get_editor_data().get_editor_plugin_count(); i++) {
+						EditorPlugin *ep = EditorNode::get_editor_data().get_editor_plugin(i);
+						if (ep->handles(edited_resource.ptr())) {
+							editor_list.push_back(ep);
+						}
+					}
+
+					if (!editor_list.is_empty()) {
+						_open_editor_pressed();
+						opened_editor = true;
+					}
+				}
+
+				sub_inspector->set_read_only(is_read_only() || (is_checkable() && !is_checked()));
+
+				if (edited_resource.ptr() != sub_inspector->get_edited_object()) {
+					sub_inspector->edit(edited_resource.ptr());
+					_update_property_bg();
+				}
+			} else {
+				_close_sub_inspector();
+			}
+		} else {
+			_close_sub_inspector();
+		}
+	} else {
+		_close_sub_inspector();
+		assign_button->set_toggle_mode(false);
+	}
+
+	user_opened_editor = false;
+}
+
+void EditorPropertyAssetReference::setup(const String &p_base_type) {
+	base_type = p_base_type.is_empty() ? "Resource" : p_base_type;
+}
+
+void EditorPropertyAssetReference::set_use_sub_inspector(bool p_enable) {
+	use_sub_inspector = p_enable;
+}
+
+void EditorPropertyAssetReference::fold_resource() {
+	if (!get_edited_object()) {
+		_close_sub_inspector();
+		return;
+	}
+	const bool unfolded = get_edited_object()->editor_is_section_unfolded(get_edited_property());
+	if (unfolded) {
+		get_edited_object()->editor_set_section_unfold(get_edited_property(), false);
+		update_property();
+	}
+}
+
+void EditorPropertyAssetReference::collapse_all_folding() {
+	if (sub_inspector) {
+		sub_inspector->collapse_all_folding();
+	}
+}
+
+void EditorPropertyAssetReference::expand_all_folding() {
+	if (sub_inspector) {
+		sub_inspector->expand_all_folding();
+	}
+}
+
+void EditorPropertyAssetReference::expand_revertable() {
+	if (sub_inspector) {
+		sub_inspector->expand_revertable();
+	}
+}
+
+void EditorPropertyAssetReference::set_keying(bool p_keying) {
+	EditorProperty::set_keying(p_keying);
+	if (sub_inspector) {
+		sub_inspector->set_keying(p_keying);
+	}
+}
+
+bool EditorPropertyAssetReference::is_colored(ColorationMode p_mode) {
+	switch (p_mode) {
+		case COLORATION_CONTAINER_RESOURCE:
+			return sub_inspector != nullptr;
+		case COLORATION_RESOURCE:
+			return true;
+		case COLORATION_EXTERNAL:
+			return sub_inspector != nullptr && edited_resource.is_valid() && !edited_resource->is_built_in();
+	}
+	return false;
+}
+
+void EditorPropertyAssetReference::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("_should_stop_editing"), &EditorPropertyAssetReference::_should_stop_editing);
+}
+
+EditorPropertyAssetReference::EditorPropertyAssetReference() {
+	use_sub_inspector = bool(EDITOR_GET("interface/inspector/open_resources_in_current_inspector"));
+	has_borders = true;
+
+	HBoxContainer *hb = memnew(HBoxContainer);
+	hb->add_theme_constant_override("separation", 0);
+	add_child(hb);
+
+	assign_button = memnew(Button);
+	assign_button->set_flat(false);
+	assign_button->set_h_size_flags(SIZE_EXPAND_FILL);
+	assign_button->set_clip_text(true);
+	assign_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+	assign_button->set_auto_translate_mode(AUTO_TRANSLATE_MODE_DISABLED);
+	assign_button->set_theme_type_variation("EditorInspectorButton");
+	assign_button->connect(SceneStringName(pressed), callable_mp(this, &EditorPropertyAssetReference::_assign_button_pressed));
+	assign_button->connect(SceneStringName(draw), callable_mp(this, &EditorPropertyAssetReference::_assign_button_draw));
+	SET_DRAG_FORWARDING_GCDU(assign_button, EditorPropertyAssetReference);
+	hb->add_child(assign_button);
+	add_focusable(assign_button);
+
+	edit_button = memnew(Button);
+	edit_button->set_toggle_mode(false);
+	edit_button->set_theme_type_variation("EditorInspectorButton");
+	edit_button->connect(SceneStringName(pressed), callable_mp(this, &EditorPropertyAssetReference::_edit_button_pressed));
+	hb->add_child(edit_button);
+	add_focusable(edit_button);
+
+	edit_menu = memnew(PopupMenu);
+	edit_menu->connect(SceneStringName(id_pressed), callable_mp(this, &EditorPropertyAssetReference::_edit_menu_id_pressed));
+	add_child(edit_menu);
+}
+
 ////////////// DEFAULT PLUGIN //////////////////////
 
 bool EditorInspectorDefaultPlugin::can_handle(Object *p_object) {
@@ -4071,6 +4756,21 @@ EditorProperty *EditorInspectorDefaultPlugin::get_editor_for_property(Object *p_
 			} else if (p_hint == PROPERTY_HINT_LOCALE_ID) {
 				EditorPropertyLocale *editor = memnew(EditorPropertyLocale);
 				editor->setup(p_hint_text);
+				return editor;
+			} else if (p_hint == PROPERTY_HINT_ASSET_REFERENCE) {
+				EditorPropertyAssetReference *editor = memnew(EditorPropertyAssetReference);
+				editor->setup(p_hint_text);
+
+				const PackedStringArray open_in_new_inspector = EDITOR_GET("interface/inspector/resources_to_open_in_new_inspector");
+				for (const String &type : open_in_new_inspector) {
+					for (int j = 0; j < p_hint_text.get_slice_count(","); j++) {
+						const String inherits = p_hint_text.get_slicec(',', j).strip_edges();
+						if (!inherits.is_empty() && !inherits.begins_with("-") && ClassDB::is_parent_class(inherits, type)) {
+							editor->set_use_sub_inspector(false);
+						}
+					}
+				}
+
 				return editor;
 			} else if (p_hint == PROPERTY_HINT_DIR || p_hint == PROPERTY_HINT_FILE || p_hint == PROPERTY_HINT_SAVE_FILE || p_hint == PROPERTY_HINT_GLOBAL_SAVE_FILE || p_hint == PROPERTY_HINT_GLOBAL_DIR || p_hint == PROPERTY_HINT_GLOBAL_FILE || p_hint == PROPERTY_HINT_FILE_PATH) {
 				Vector<String> extensions = p_hint_text.split(",");
