@@ -1385,7 +1385,9 @@ void TileMapLayer::_navigation_update_cell(CellData &r_cell_data) {
 	NavigationServer2D *ns = NavigationServer2D::get_singleton();
 	Transform2D gl_xform = get_global_transform();
 	RID navigation_map = navigation_map_override.is_valid() ? navigation_map_override : get_world_2d()->get_navigation_map();
-	ERR_FAIL_COND(navigation_map.is_null());
+	if (navigation_map.is_null()) {
+		return;
+	}
 
 	// Get the navigation polygons and create regions.
 	TileMapCell &c = r_cell_data.cell;
