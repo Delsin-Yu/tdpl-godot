@@ -453,6 +453,7 @@ private:
 	bool _occlusion_was_cleaned_up = true;
 	void _rendering_update(bool p_force_cleanup);
 	void _rendering_notification(int p_what);
+	void _update_clip_children_mask_source();
 	Color _highlight_color(const Color &p_modulate) const;
 	void _rendering_quadrants_update_cell(CellData &r_cell_data, SelfList<RenderingQuadrant>::List &r_dirty_rendering_quadrant_list);
 	void _rendering_occluders_clear_cell(CellData &r_cell_data);
@@ -520,6 +521,7 @@ protected:
 
 	virtual void _update_self_texture_filter(RSE::CanvasItemTextureFilter p_texture_filter) override;
 	virtual void _update_self_texture_repeat(RSE::CanvasItemTextureRepeat p_texture_repeat) override;
+	virtual void _clip_children_mode_changed() override;
 
 public:
 #ifdef TOOLS_ENABLED

@@ -1562,6 +1562,9 @@ void CanvasItem::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_clip_children_mode", "mode"), &CanvasItem::set_clip_children_mode);
 	ClassDB::bind_method(D_METHOD("get_clip_children_mode"), &CanvasItem::get_clip_children_mode);
 
+	ClassDB::bind_method(D_METHOD("set_clip_children_mask_source", "source"), &CanvasItem::set_clip_children_mask_source);
+	ClassDB::bind_method(D_METHOD("is_clip_children_mask_source"), &CanvasItem::is_clip_children_mask_source);
+
 	ClassDB::bind_method(D_METHOD("set_oversampling_with_scale", "enabled"), &CanvasItem::set_oversampling_with_scale);
 	ClassDB::bind_method(D_METHOD("get_oversampling_with_scale"), &CanvasItem::get_oversampling_with_scale);
 
@@ -1574,6 +1577,7 @@ void CanvasItem::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "show_behind_parent"), "set_draw_behind_parent", "is_draw_behind_parent_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "top_level"), "set_as_top_level", "is_set_as_top_level");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "clip_children", PROPERTY_HINT_ENUM, "Disabled,Clip Only,Clip + Draw"), "set_clip_children_mode", "get_clip_children_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clip_children_mask_source"), "set_clip_children_mask_source", "is_clip_children_mask_source");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "oversampling_with_scale", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), "set_oversampling_with_scale", "get_oversampling_with_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_mask", PROPERTY_HINT_LAYERS_2D_RENDER), "set_light_mask", "get_light_mask");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visibility_layer", PROPERTY_HINT_LAYERS_2D_RENDER), "set_visibility_layer", "get_visibility_layer");
@@ -1866,11 +1870,27 @@ void CanvasItem::set_clip_children_mode(ClipChildrenMode p_clip_mode) {
 #endif // _2D_DISABLED
 
 	RS::get_singleton()->canvas_item_set_canvas_group_mode(get_canvas_item(), RSE::CanvasGroupMode(clip_children_mode));
+
+	_clip_children_mode_changed();
 }
 
 CanvasItem::ClipChildrenMode CanvasItem::get_clip_children_mode() const {
 	ERR_READ_THREAD_GUARD_V(CLIP_CHILDREN_DISABLED);
 	return clip_children_mode;
+}
+
+void CanvasItem::set_clip_children_mask_source(bool p_source) {
+	ERR_THREAD_GUARD;
+	if (clip_children_mask_source == p_source) {
+		return;
+	}
+	clip_children_mask_source = p_source;
+	RS::get_singleton()->canvas_item_set_canvas_group_mask_source(get_canvas_item(), clip_children_mask_source);
+}
+
+bool CanvasItem::is_clip_children_mask_source() const {
+	ERR_READ_THREAD_GUARD_V(false);
+	return clip_children_mask_source;
 }
 
 CanvasItem::TextureRepeat CanvasItem::get_texture_repeat() const {

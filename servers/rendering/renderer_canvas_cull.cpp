@@ -189,7 +189,20 @@ void RendererCanvasCull::_mark_ysort_dirty(RendererCanvasCull::Item *ysort_owner
 	} while (ysort_owner && ysort_owner->sort_y);
 }
 
+bool RendererCanvasCull::_has_canvas_group_mask_source_child(const Item *p_canvas_item) const {
+	const int child_item_count = p_canvas_item->child_items.size();
+	Item *const *child_items = p_canvas_item->child_items.ptr();
+	for (int i = 0; i < child_item_count; i++) {
+		if (child_items[i]->canvas_group_mask_source && child_items[i]->visible) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void RendererCanvasCull::_attach_canvas_item_for_draw(RendererCanvasCull::Item *ci, RendererCanvasCull::Item *p_canvas_clip, RendererCanvasRender::Item **r_z_list, RendererCanvasRender::Item **r_z_last_list, const Transform2D &p_transform, const Rect2 &p_clip_rect, Rect2 p_global_rect, const Color &p_modulate, int p_z, RendererCanvasCull::Item *p_material_owner, bool p_use_canvas_group, RendererCanvasRender::Item *r_canvas_group_from) {
+	ci->canvas_group_mask_item = false;
+
 	if (ci->copy_back_buffer) {
 		ci->copy_back_buffer->screen_rect = p_transform.xform(ci->copy_back_buffer->rect).intersection(p_clip_rect);
 	}
@@ -257,14 +270,20 @@ void RendererCanvasCull::_attach_canvas_item_for_draw(RendererCanvasCull::Item *
 		}
 	}
 
-	if (((ci->commands != nullptr || ci->visibility_notifier) && p_clip_rect.intersects(p_global_rect, true)) || ci->vp_render || ci->copy_back_buffer) {
+	// A canvas group owner without its own drawing commands (e.g. a TileMapLayer whose quadrant
+	// items act as the mask source) still has to be attached: the renderer needs its transform,
+	// clip owner and global rect (used as the back buffer copy region), and it must be present
+	// in the item list so that the canvas group gets closed after its clipped children.
+	const bool canvas_group_mask_source_owner = p_use_canvas_group && ci->canvas_group != nullptr && ci->commands == nullptr && !ci->copy_back_buffer && !ci->vp_render && _has_canvas_group_mask_source_child(ci);
+
+	if ((((ci->commands != nullptr || ci->visibility_notifier) && p_clip_rect.intersects(p_global_rect, true)) || ci->vp_render || ci->copy_back_buffer) || canvas_group_mask_source_owner) {
 		// Something to draw?
 
 		if (ci->update_when_visible) {
 			RenderingServerDefault::redraw_request();
 		}
 
-		if (ci->commands != nullptr || ci->copy_back_buffer) {
+		if (ci->commands != nullptr || ci->copy_back_buffer || canvas_group_mask_source_owner) {
 			ci->final_transform = !ci->use_identity_transform ? p_transform : _current_camera_transform;
 			ci->final_modulate = p_modulate * ci->self_modulate;
 			ci->global_rect_cache = p_global_rect;
@@ -470,19 +489,73 @@ void RendererCanvasCull::_cull_canvas_item(Item *p_canvas_item, const Transform2
 		}
 	} else {
 		RendererCanvasRender::Item *canvas_group_from = nullptr;
-		bool use_canvas_group = ci->canvas_group != nullptr && (ci->canvas_group->fit_empty || ci->commands != nullptr);
+		bool has_canvas_group_mask_source = false;
+		if (ci->canvas_group != nullptr) {
+			for (int i = 0; i < child_item_count; i++) {
+				if (child_items[i]->canvas_group_mask_source && child_items[i]->visible && (child_items[i]->visibility_layer & p_canvas_cull_mask)) {
+					has_canvas_group_mask_source = true;
+					break;
+				}
+			}
+		}
+		bool use_canvas_group = ci->canvas_group != nullptr && (ci->canvas_group->fit_empty || ci->commands != nullptr || has_canvas_group_mask_source);
+		int zidx = p_z - RSE::CANVAS_ITEM_Z_MIN;
 		if (use_canvas_group) {
-			int zidx = p_z - RSE::CANVAS_ITEM_Z_MIN;
 			canvas_group_from = r_z_last_list[zidx];
 		}
 
+		// Mask source children are culled first, before the clipped children, so the renderer draws
+		// them (as the owner's own drawing) before the clipped children inside the back buffer.
+		LocalVector<RendererCanvasRender::Item *> attached_mask_sources;
 		for (int i = 0; i < child_item_count; i++) {
+			if (!use_canvas_group || !child_items[i]->canvas_group_mask_source) {
+				continue;
+			}
+			RendererCanvasRender::Item *last_before = r_z_last_list[zidx];
+			_cull_canvas_item(child_items[i], final_xform, p_clip_rect, modulate, p_z, r_z_list, r_z_last_list, (Item *)ci->final_clip_owner, p_material_owner, false, p_canvas_cull_mask, repeat_size, repeat_times, repeat_source_item);
+			if (r_z_last_list[zidx] != last_before) {
+				attached_mask_sources.push_back(child_items[i]);
+			}
+		}
+
+		RendererCanvasRender::Item *last_before_clipped = r_z_last_list[zidx];
+		for (int i = 0; i < child_item_count; i++) {
+			if (use_canvas_group && child_items[i]->canvas_group_mask_source) {
+				continue;
+			}
 			if (!child_items[i]->behind && !use_canvas_group) {
 				continue;
 			}
 			_cull_canvas_item(child_items[i], final_xform, p_clip_rect, modulate, p_z, r_z_list, r_z_last_list, (Item *)ci->final_clip_owner, p_material_owner, false, p_canvas_cull_mask, repeat_size, repeat_times, repeat_source_item);
 		}
-		_attach_canvas_item_for_draw(ci, p_canvas_clip, r_z_list, r_z_last_list, final_xform, p_clip_rect, global_rect, modulate, p_z, p_material_owner, use_canvas_group, canvas_group_from);
+		const bool has_clipped_children = use_canvas_group && r_z_last_list[zidx] != last_before_clipped;
+		const bool has_mask_sources = !attached_mask_sources.is_empty();
+		// Mask sources only take part in the canvas group when there are clipped children to mask,
+		// or when the owner already draws on its own. Otherwise everything is drawn as plain items.
+		const bool establish_group = use_canvas_group && (ci->commands != nullptr || ci->canvas_group->fit_empty || (has_mask_sources && has_clipped_children));
+		_attach_canvas_item_for_draw(ci, p_canvas_clip, r_z_list, r_z_last_list, final_xform, p_clip_rect, global_rect, modulate, p_z, p_material_owner, establish_group, canvas_group_from);
+		if (establish_group && has_mask_sources) {
+			// The renderer draws the mask sources once inside the back buffer (their own pixels)
+			// and composites that back buffer through their alpha again right after the group owner.
+			Rect2 mask_rect_accum;
+			bool has_mask_rect = false;
+			for (uint32_t i = 0; i < attached_mask_sources.size(); i++) {
+				RendererCanvasRender::Item *mask_item = attached_mask_sources[i];
+				mask_item->canvas_group_mask_item = true;
+				if (mask_item->commands != nullptr || mask_item->copy_back_buffer) {
+					if (has_mask_rect) {
+						mask_rect_accum = mask_rect_accum.merge(mask_item->global_rect_cache);
+					} else {
+						mask_rect_accum = mask_item->global_rect_cache;
+						has_mask_rect = true;
+					}
+				}
+			}
+			if (has_mask_rect) {
+				// The back buffer copy region must cover the mask source items as well.
+				ci->global_rect_cache = ci->global_rect_cache.merge(mask_rect_accum.grow(ci->canvas_group->clear_margin));
+			}
+		}
 		for (int i = 0; i < child_item_count; i++) {
 			if (child_items[i]->behind || use_canvas_group) {
 				continue;
@@ -2088,6 +2161,13 @@ void RendererCanvasCull::canvas_item_set_canvas_group_mode(RID p_item, RSE::Canv
 		canvas_item->canvas_group->blur_mipmaps = p_blur_mipmaps;
 		canvas_item->canvas_group->clear_margin = p_clear_margin;
 	}
+}
+
+void RendererCanvasCull::canvas_item_set_canvas_group_mask_source(RID p_item, bool p_source) {
+	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
+	ERR_FAIL_NULL(canvas_item);
+
+	canvas_item->canvas_group_mask_source = p_source;
 }
 
 RID RendererCanvasCull::canvas_light_allocate() {

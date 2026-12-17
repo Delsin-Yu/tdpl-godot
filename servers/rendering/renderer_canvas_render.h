@@ -325,6 +325,10 @@ public:
 		bool on_interpolate_transform_list : 1;
 		bool interpolated : 1;
 		bool use_identity_transform : 1;
+		// Set by the user (or by a node like TileMapLayer): this item participates in the canvas group mask of its parent.
+		bool canvas_group_mask_source : 1;
+		// Set by the culler on the top-level item of a mask source subtree: this item is rendered using the canvas group owner's clip material.
+		bool canvas_group_mask_item : 1;
 
 		struct CanvasGroup {
 			RSE::CanvasGroupMode mode;
@@ -491,6 +495,8 @@ public:
 			on_interpolate_transform_list = false;
 			interpolated = true;
 			use_identity_transform = false;
+			canvas_group_mask_source = false;
+			canvas_group_mask_item = false;
 		}
 		virtual ~Item() {
 			clear();

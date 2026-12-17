@@ -749,6 +749,8 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 
 	Item *canvas_group_owner = nullptr;
 	bool skip_item = false;
+	// Mask source items of the active canvas group, composited again right after the group owner.
+	LocalVector<Item *> deferred_canvas_group_mask_items;
 
 	bool update_skeletons = false;
 	bool time_used = false;
@@ -839,6 +841,13 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 			ci->canvas_group_owner = nullptr; //must be cleared
 		}
 
+		if (canvas_group_owner != nullptr && ci != canvas_group_owner && ci->canvas_group_mask_item) {
+			// Mask source item of the active canvas group: it is drawn normally inside the back buffer
+			// (so its own pixels are part of the composited image) and composited again through its
+			// alpha right after the group owner.
+			deferred_canvas_group_mask_items.push_back(ci);
+		}
+
 		if (canvas_group_owner == nullptr && ci->canvas_group != nullptr && ci->canvas_group->mode != RSE::CANVAS_GROUP_MODE_CLIP_AND_DRAW) {
 			skip_item = true;
 		}
@@ -895,6 +904,12 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 			skip_item = false;
 		} else {
 			items[item_count++] = ci;
+			if (ci->use_canvas_group && !deferred_canvas_group_mask_items.is_empty()) {
+				for (uint32_t mask_index = 0; mask_index < deferred_canvas_group_mask_items.size() && item_count < MAX_RENDER_ITEMS - 1; mask_index++) {
+					items[item_count++] = deferred_canvas_group_mask_items[mask_index];
+				}
+				deferred_canvas_group_mask_items.clear();
+			}
 		}
 
 		if (!ci->next || item_count == MAX_RENDER_ITEMS - 1) {
@@ -2206,7 +2221,14 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 
 			RID material = ci->material_owner == nullptr ? ci->material : ci->material_owner->material;
 
-			if (ci->use_canvas_group) {
+			if (ci->canvas_group_mask_item && !p_to_backbuffer) {
+				// Top-level item of a canvas group mask source: composite the back buffer (background + mask
+				// sources + clipped children) through its own alpha, exactly like the canvas group owner in
+				// CLIP_AND_DRAW mode. While rendering into the back buffer itself the item keeps its own
+				// material so its pixels actually appear in the composited image.
+				// These items have no canvas_group pointer of their own, so they are not affected by the mode checks below.
+				material = default_clip_children_material;
+			} else if (ci->use_canvas_group) {
 				if (ci->canvas_group->mode == RSE::CANVAS_GROUP_MODE_CLIP_AND_DRAW) {
 					material = default_clip_children_material;
 				} else {

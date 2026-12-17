@@ -138,6 +138,7 @@ private:
 	bool _is_oversampling_with_scale() const;
 
 	ClipChildrenMode clip_children_mode = CLIP_CHILDREN_DISABLED;
+	bool clip_children_mask_source = false;
 
 	mutable RSE::CanvasItemTextureFilter texture_filter_cache = RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR;
 	mutable RSE::CanvasItemTextureRepeat texture_repeat_cache = RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED;
@@ -226,6 +227,9 @@ protected:
 
 	void _validate_property(PropertyInfo &p_property) const;
 
+	// Called when the clip children mode changed, so subclasses drawing through internal canvas items can keep them in sync.
+	virtual void _clip_children_mode_changed() {}
+
 	_FORCE_INLINE_ void set_hide_clip_children(bool p_value) { hide_clip_children = p_value; }
 
 	GDVIRTUAL0(_draw)
@@ -295,6 +299,9 @@ public:
 
 	void set_clip_children_mode(ClipChildrenMode p_clip_mode);
 	ClipChildrenMode get_clip_children_mode() const;
+
+	void set_clip_children_mask_source(bool p_source);
+	bool is_clip_children_mask_source() const;
 
 	virtual void set_light_mask(int p_light_mask);
 	int get_light_mask() const;

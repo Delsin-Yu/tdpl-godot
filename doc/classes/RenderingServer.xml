@@ -498,6 +498,15 @@
 				This is useful when moving a canvas item to a new location, to give an instantaneous change rather than interpolation from the previous location.
 			</description>
 		</method>
+		<method name="canvas_item_set_canvas_group_mask_source">
+			<return type="void" />
+			<param index="0" name="item" type="RID" />
+			<param index="1" name="source" type="bool" />
+			<description>
+				If [param source] is [code]true[/code], the canvas item specified by the [param item] RID additionally contributes to the clip mask of its parent canvas item's canvas group (see [method canvas_item_set_canvas_group_mode] with a clip mode), instead of being clipped by it. The item itself is still drawn normally.
+				[b]Note:[/b] The equivalent node functionality is found in [member CanvasItem.clip_children_mask_source]. [TileMapLayer] sets this automatically on its internal canvas items when [member CanvasItem.clip_children] is enabled.
+			</description>
+		</method>
 		<method name="canvas_item_set_canvas_group_mode">
 			<return type="void" />
 			<param index="0" name="item" type="RID" />

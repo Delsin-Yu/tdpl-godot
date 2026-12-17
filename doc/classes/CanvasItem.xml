@@ -659,6 +659,10 @@
 			The mode in which this node clips its children, acting as a mask.
 			[b]Note:[/b] Clipping nodes cannot be nested or placed within a [CanvasGroup]. If an ancestor of this node clips its children or is a [CanvasGroup], then this node's clip mode should be set to [constant CLIP_CHILDREN_DISABLED] to avoid unexpected behavior.
 		</member>
+		<member name="clip_children_mask_source" type="bool" setter="set_clip_children_mask_source" getter="is_clip_children_mask_source" default="false">
+			If [code]true[/code] and the parent [CanvasItem] clips its children (see [member clip_children]), this node also contributes to the clip mask of the parent, in addition to the parent's own drawing. The node itself is not clipped by that mask and stays visible in its own right. This allows pure visuals (such as a [Sprite2D]) to be part of the mask shape.
+			[b]Note:[/b] Only direct children of the clipping node act as mask sources.
+		</member>
 		<member name="light_mask" type="int" setter="set_light_mask" getter="get_light_mask" default="1">
 			The rendering layers in which this [CanvasItem] responds to [Light2D] nodes.
 		</member>

@@ -287,6 +287,7 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 
 		// Update all dirty quadrants.
 		bool needs_set_not_interpolated = SceneTree::is_fti_enabled() && !is_physics_interpolated();
+		const bool clip_children_mask_source = get_clip_children_mode() != CLIP_CHILDREN_DISABLED;
 		for (SelfList<RenderingQuadrant> *quadrant_list_element = dirty_rendering_quadrant_list.first(); quadrant_list_element;) {
 			SelfList<RenderingQuadrant> *next_quadrant_list_element = quadrant_list_element->next(); // "Hack" to clear the list while iterating.
 
@@ -353,6 +354,10 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 						}
 						rs->canvas_item_set_parent(ci, get_canvas_item());
 						rs->canvas_item_set_use_parent_material(ci, mat.is_null());
+						// Quadrant canvas items are recreated, so the mask source flag must be reapplied every time.
+						if (clip_children_mask_source) {
+							rs->canvas_item_set_canvas_group_mask_source(ci, true);
+						}
 
 						Transform2D xform(0, rendering_quadrant->canvas_items_position);
 						rs->canvas_item_set_transform(ci, xform);
@@ -489,6 +494,25 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 	// -----------
 	// Mark the occlusion state as up to date.
 	_occlusion_was_cleaned_up = cleanup_occlusion;
+}
+
+void TileMapLayer::_update_clip_children_mask_source() {
+	// The quadrant canvas items are the only thing this layer draws, so when the layer clips its
+	// children they have to act as the mask source of the clip children canvas group.
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const bool clip_children_mask_source = get_clip_children_mode() != CLIP_CHILDREN_DISABLED;
+	for (const KeyValue<Vector2i, Ref<RenderingQuadrant>> &kv : rendering_quadrant_map) {
+		for (const RID &ci : kv.value->canvas_items) {
+			if (ci.is_valid()) {
+				rs->canvas_item_set_canvas_group_mask_source(ci, clip_children_mask_source);
+			}
+		}
+	}
+}
+
+void TileMapLayer::_clip_children_mode_changed() {
+	_update_clip_children_mask_source();
+	_queue_internal_update();
 }
 
 void TileMapLayer::_rendering_notification(int p_what) {
