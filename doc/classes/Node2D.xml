@@ -34,6 +34,13 @@
 				Returns the [Transform2D] relative to this node's parent.
 			</description>
 		</method>
+		<method name="get_resolved_physics_space" qualifiers="const">
+			<return type="RID" />
+			<description>
+				Returns the physics space [RID] that this node resolves to. If [member physics_space_override] is valid, that space is returned. Otherwise, the closest [Node2D] ancestor with a valid [member physics_space_override] is used, and if there is none, the space of the viewport's [World2D] ([method World2D.get_space]) is returned.
+				Physics nodes such as [CollisionObject2D] and [TileMapLayer] use this resolved space instead of always using the viewport's world space, which allows a subtree of the scene tree to live in its own physics space.
+			</description>
+		</method>
 		<method name="global_translate">
 			<return type="void" />
 			<param index="0" name="offset" type="Vector2" />
@@ -134,6 +141,9 @@
 		</member>
 		<member name="transform" type="Transform2D" setter="set_transform" getter="get_transform">
 			The node's [Transform2D], relative to the node's parent. See also [member global_transform].
+		</member>
+		<member name="physics_space_override" type="RID" setter="set_physics_space_override" getter="get_physics_space_override">
+			If set to a valid physics space [RID] (for example, the space of a custom [World2D]), physics nodes in this node's subtree ([CollisionObject2D], [TileMapLayer], ...) are placed in that space instead of the viewport's world space. Nodes without their own valid override inherit the closest [Node2D] ancestor's override. If no ancestor sets an override, the viewport's world space is used. See also [method get_resolved_physics_space].
 		</member>
 	</members>
 </class>

@@ -33,6 +33,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/main/viewport.h"
+#include "scene/resources/world_2d.h"
 #include "servers/display/accessibility_server.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -412,6 +413,41 @@ Transform2D Node2D::get_relative_transform_to_parent(RequiredParam<const Node> p
 	}
 }
 
+void Node2D::set_physics_space_override(const RID &p_space) {
+	ERR_THREAD_GUARD;
+	physics_space_override = p_space;
+}
+
+RID Node2D::get_physics_space_override() const {
+	ERR_READ_THREAD_GUARD_V(RID());
+	return physics_space_override;
+}
+
+RID Node2D::get_resolved_physics_space() const {
+	ERR_READ_THREAD_GUARD_V(RID());
+
+	if (physics_space_override.is_valid()) {
+		return physics_space_override;
+	}
+
+	// Walk up the node tree looking for the closest Node2D ancestor with a valid override.
+	const Node *ancestor = get_parent();
+	while (ancestor) {
+		const Node2D *ancestor_2d = Object::cast_to<Node2D>(ancestor);
+		if (ancestor_2d && ancestor_2d->physics_space_override.is_valid()) {
+			return ancestor_2d->physics_space_override;
+		}
+		ancestor = ancestor->get_parent();
+	}
+
+	// No override found, fall back to the viewport's world space.
+	Ref<World2D> world_2d = get_world_2d();
+	if (world_2d.is_valid()) {
+		return world_2d->get_space();
+	}
+	return RID();
+}
+
 void Node2D::look_at(const Vector2 &p_pos) {
 	ERR_THREAD_GUARD;
 	rotate(get_angle_to(p_pos));
@@ -500,6 +536,10 @@ void Node2D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_relative_transform_to_parent", "parent"), &Node2D::get_relative_transform_to_parent);
 
+	ClassDB::bind_method(D_METHOD("set_physics_space_override", "space"), &Node2D::set_physics_space_override);
+	ClassDB::bind_method(D_METHOD("get_physics_space_override"), &Node2D::get_physics_space_override);
+	ClassDB::bind_method(D_METHOD("get_resolved_physics_space"), &Node2D::get_resolved_physics_space);
+
 	ADD_GROUP("Transform", "");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "position", PROPERTY_HINT_RANGE, "-99999,99999,or_less,or_greater,hide_control,suffix:px"), "set_position", "get_position");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rotation", PROPERTY_HINT_RANGE, "-360,360,0.1,or_less,or_greater,radians_as_degrees"), "set_rotation", "get_rotation");
@@ -514,6 +554,7 @@ void Node2D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "global_scale", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_global_scale", "get_global_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "global_skew", PROPERTY_HINT_NONE, "radians_as_degrees", PROPERTY_USAGE_NONE), "set_global_skew", "get_global_skew");
 	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM2D, "global_transform", PROPERTY_HINT_NONE, "suffix:px", PROPERTY_USAGE_NONE), "set_global_transform", "get_global_transform");
+	ADD_PROPERTY(PropertyInfo(Variant::RID, "physics_space_override", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_physics_space_override", "get_physics_space_override");
 }
 
 Node2D::Node2D() {

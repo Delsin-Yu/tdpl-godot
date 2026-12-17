@@ -788,7 +788,7 @@ void TileMapLayer::_physics_update(bool p_force_cleanup) {
 	}
 
 	if (!forced_cleanup) {
-		RID space = get_world_2d()->get_space();
+		RID space = get_resolved_physics_space();
 		Transform2D gl_transform = get_global_transform();
 
 		// List all quadrants to update, recreating them if needed.
@@ -1065,7 +1065,7 @@ void TileMapLayer::_physics_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE:
 			// Changes in the tree may cause the space to change (e.g. when reparenting to a SubViewport).
 			if (is_inside_tree()) {
-				RID space = get_world_2d()->get_space();
+				RID space = get_resolved_physics_space();
 
 				for (KeyValue<Vector2i, Ref<PhysicsQuadrant>> &kv : physics_quadrant_map) {
 					for (const KeyValue<PhysicsQuadrant::PhysicsBodyKey, PhysicsQuadrant::PhysicsBodyValue> &kvbody : kv.value->bodies) {
@@ -1074,6 +1074,20 @@ void TileMapLayer::_physics_notification(int p_what) {
 					}
 				}
 			}
+			break;
+		case NOTIFICATION_WORLD_2D_CHANGED:
+			// The world may have changed, rebind the bodies to the resolved physics space.
+			if (is_inside_tree()) {
+				RID space = get_resolved_physics_space();
+
+				for (KeyValue<Vector2i, Ref<PhysicsQuadrant>> &kv : physics_quadrant_map) {
+					for (const KeyValue<PhysicsQuadrant::PhysicsBodyKey, PhysicsQuadrant::PhysicsBodyValue> &kvbody : kv.value->bodies) {
+						const RID &body = kvbody.value.body;
+						ps->body_set_space(body, space);
+					}
+				}
+			}
+			break;
 	}
 }
 

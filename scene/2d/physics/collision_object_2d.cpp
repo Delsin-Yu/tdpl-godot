@@ -52,9 +52,8 @@ void CollisionObject2D::_notification(int p_what) {
 			}
 
 			if (!disabled || (disable_mode != DISABLE_MODE_REMOVE)) {
-				Ref<World2D> world_ref = get_world_2d();
-				ERR_FAIL_COND(world_ref.is_null());
-				RID space = world_ref->get_space();
+				RID space = get_resolved_physics_space();
+				ERR_FAIL_COND(space.is_null());
 				if (area) {
 					PhysicsServer2D::get_singleton()->area_set_space(rid, space);
 				} else {
@@ -122,7 +121,7 @@ void CollisionObject2D::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_WORLD_2D_CHANGED: {
-			RID space = get_world_2d()->get_space();
+			RID space = get_resolved_physics_space();
 			if (area) {
 				PhysicsServer2D::get_singleton()->area_set_space(rid, space);
 			} else {
@@ -271,7 +270,7 @@ void CollisionObject2D::_apply_enabled() {
 	switch (disable_mode) {
 		case DISABLE_MODE_REMOVE: {
 			if (is_inside_tree()) {
-				RID space = get_world_2d()->get_space();
+				RID space = get_resolved_physics_space();
 				if (area) {
 					PhysicsServer2D::get_singleton()->area_set_space(rid, space);
 				} else {

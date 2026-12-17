@@ -43,6 +43,8 @@ class Node2D : public CanvasItem {
 
 	Transform2D transform;
 
+	RID physics_space_override;
+
 	_FORCE_INLINE_ bool _is_xform_dirty() const { return is_group_processing() ? xform_dirty.mt.is_set() : xform_dirty.st; }
 	void _set_xform_dirty(bool p_dirty) const;
 
@@ -116,6 +118,10 @@ public:
 	Point2 to_global(const Point2 &p_local) const;
 
 	Transform2D get_relative_transform_to_parent(RequiredParam<const Node> p_parent) const;
+
+	void set_physics_space_override(const RID &p_space);
+	RID get_physics_space_override() const;
+	RID get_resolved_physics_space() const;
 
 	Transform2D get_transform() const override;
 
