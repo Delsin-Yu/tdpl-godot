@@ -396,7 +396,6 @@ Error EditorExportPlatform::_encrypt_and_store_data(Ref<FileAccess> p_fd, const 
 	Ref<FileAccessObfuscated> fae;
 	Ref<FileAccess> ftmp = p_fd;
 	if (r_encrypt) {
-		Vector<uint8_t> key = p_preset->resolve_script_encryption_key();
 		Vector<uint8_t> iv;
 		uint64_t seed = p_preset->get_seed();
 		if (seed != 0) {
