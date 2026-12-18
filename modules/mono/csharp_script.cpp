@@ -2493,6 +2493,10 @@ void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
 
 	update_script_class_info(p_script);
 
+#ifdef TOOLS_ENABLED
+	get_docs(p_script);
+#endif
+
 	p_script->_update_exports();
 
 #ifdef TOOLS_ENABLED
@@ -2661,10 +2665,6 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
 	}
 
 	p_script->base_script = base_script;
-
-#ifdef TOOLS_ENABLED
-	get_docs(p_script);
-#endif
 }
 
 bool CSharpScript::can_instantiate() const {
@@ -2969,6 +2969,10 @@ Error CSharpScript::reload(bool p_keep_state) {
 #endif // DEBUG_ENABLED
 
 		update_script_class_info(this);
+
+#ifdef TOOLS_ENABLED
+		get_docs(this);
+#endif
 
 		_update_exports();
 
