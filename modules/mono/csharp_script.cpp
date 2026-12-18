@@ -2493,6 +2493,10 @@ void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
 
 	update_script_class_info(p_script);
 
+#ifdef TOOLS_ENABLED
+	get_docs(p_script);
+#endif
+
 	p_script->_update_exports();
 
 #ifdef TOOLS_ENABLED
@@ -2661,10 +2665,6 @@ void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
 	}
 
 	p_script->base_script = base_script;
-
-#ifdef TOOLS_ENABLED
-	get_docs(p_script);
-#endif
 }
 
 bool CSharpScript::can_instantiate() const {
@@ -2970,6 +2970,10 @@ Error CSharpScript::reload(bool p_keep_state) {
 
 		update_script_class_info(this);
 
+#ifdef TOOLS_ENABLED
+		get_docs(this);
+#endif
+
 		_update_exports();
 
 #ifdef TOOLS_ENABLED
@@ -3138,6 +3142,16 @@ void CSharpScript::_clear() {
 	type_info = TypeInfo();
 	valid = false;
 	reload_invalidated = true;
+
+	// The trampolines point to function pointers of the assembly that was just invalidated.
+	// They must not outlive it: the old assembly load context may be collected before the script
+	// is refreshed, which would leave dangling pointers that crash when an instance is read
+	// (e.g. a default value object created during the editor docs pass).
+	static_method_trampolines.clear();
+	method_trampolines.clear();
+	property_trampolines.clear();
+	raise_signal_trampolines.clear();
+	should_fallback_to_legacy_trampolines = true;
 }
 
 CSharpScript::CSharpScript() {
