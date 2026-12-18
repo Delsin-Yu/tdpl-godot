@@ -95,8 +95,9 @@ namespace Godot.SourceGenerators
         GroupEnable = 42,
         InputName = 43,
         FilePath = 44,
-        AssetReference = 45,
-        Max = 46
+        AudioBus = 45,
+        AssetReference = 46,
+        Max = 47
     }
 
     [Flags]
