@@ -23,6 +23,9 @@
 ###########################
 
 /custom.py
+# The fork tracks `custom.py` (team build configuration), so un-ignore it.
+# Without this negation `misc/scripts/gitignore_check.sh` fails on every CI run.
+!/custom.py
 misc/hooks/pre-commit-custom-*
 
 #############################
