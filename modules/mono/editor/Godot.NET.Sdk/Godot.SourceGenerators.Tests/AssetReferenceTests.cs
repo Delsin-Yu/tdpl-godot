@@ -86,15 +86,15 @@ public class AssetReferenceTests
             .ToString();
 
         // Single built-in resource AssetReference<Texture2D>
-        Assert.Contains("type: (global::Godot.Variant.Type)4, name: PropertyName.@Icon, hint: (global::Godot.PropertyHint)45, hintString: \"Texture2D\"", propsGenerated);
+        Assert.Contains("type: (global::Godot.Variant.Type)4, name: PropertyName.@Icon, hint: (global::Godot.PropertyHint)46, hintString: \"Texture2D\"", propsGenerated);
         // Single custom [GlobalClass] resource AssetReference<CustomItemModel>
-        Assert.Contains("type: (global::Godot.Variant.Type)4, name: PropertyName.@ItemRef, hint: (global::Godot.PropertyHint)45, hintString: \"CustomItemModel\"", propsGenerated);
+        Assert.Contains("type: (global::Godot.Variant.Type)4, name: PropertyName.@ItemRef, hint: (global::Godot.PropertyHint)46, hintString: \"CustomItemModel\"", propsGenerated);
         // Array<AssetReference<PackedScene>>
-        Assert.Contains("type: (global::Godot.Variant.Type)28, name: PropertyName.@SceneRefs, hint: (global::Godot.PropertyHint)23, hintString: \"4/45:PackedScene\"", propsGenerated);
+        Assert.Contains("type: (global::Godot.Variant.Type)28, name: PropertyName.@SceneRefs, hint: (global::Godot.PropertyHint)23, hintString: \"4/46:PackedScene\"", propsGenerated);
         // AssetReference<AudioStream>[]
-        Assert.Contains("type: (global::Godot.Variant.Type)28, name: PropertyName.@AudioRefs, hint: (global::Godot.PropertyHint)23, hintString: \"4/45:AudioStream\"", propsGenerated);
+        Assert.Contains("type: (global::Godot.Variant.Type)28, name: PropertyName.@AudioRefs, hint: (global::Godot.PropertyHint)23, hintString: \"4/46:AudioStream\"", propsGenerated);
         // Dictionary<string, AssetReference<CustomItemModel>>
-        Assert.Contains("type: (global::Godot.Variant.Type)27, name: PropertyName.@NamedItems, hint: (global::Godot.PropertyHint)23, hintString: \"4/0:;4/45:CustomItemModel\"", propsGenerated);
+        Assert.Contains("type: (global::Godot.Variant.Type)27, name: PropertyName.@NamedItems, hint: (global::Godot.PropertyHint)23, hintString: \"4/0:;4/46:CustomItemModel\"", propsGenerated);
 
         // Verify MustBeVariantAnalyzer reports zero diagnostics on Array<AssetReference<T>> and Dictionary<string, AssetReference<T>>
         var analyzerCompilation = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new MustBeVariantAnalyzer()));
