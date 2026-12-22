@@ -4047,6 +4047,63 @@ String EditorPropertyAssetReference::_resolve_current_path(bool *r_missing) cons
 	return raw_val;
 }
 
+bool EditorPropertyAssetReference::_uses_local_unfold(const String &p_resolved_path, const Resource *p_resource) {
+	if (p_resolved_path.is_empty()) {
+		return false;
+	}
+
+	const String target_path = ResourceUID::ensure_path(p_resolved_path);
+	auto get_resource_path = [](const Resource *p_res) -> String {
+		if (!p_res) {
+			return String();
+		}
+		const String res_path = p_res->get_path();
+		return res_path.is_empty() ? String() : ResourceUID::ensure_path(res_path);
+	};
+	auto same_resource = [](const Resource *p_a, const String &p_a_path, const Resource *p_b, const String &p_b_path) -> bool {
+		if (p_a && p_b && p_a == p_b) {
+			return true;
+		}
+		return !p_a_path.is_empty() && p_a_path == p_b_path;
+	};
+	auto matches_target = [&](const Object *p_obj) -> bool {
+		const Resource *res = Object::cast_to<Resource>(p_obj);
+		if (!res) {
+			return false;
+		}
+		return same_resource(res, get_resource_path(res), p_resource, target_path);
+	};
+
+	if (matches_target(get_edited_object())) {
+		return true;
+	}
+
+	Vector<const Resource *> seen_resources;
+	Vector<String> seen_paths;
+	Node *parent = get_parent();
+	while (parent) {
+		if (EditorInspector *ei = Object::cast_to<EditorInspector>(parent)) {
+			Object *obj = ei->get_edited_object();
+			if (matches_target(obj)) {
+				return true;
+			}
+			if (const Resource *res = Object::cast_to<Resource>(obj)) {
+				const String res_path = get_resource_path(res);
+				for (int i = 0; i < seen_resources.size(); i++) {
+					if (same_resource(res, res_path, seen_resources[i], seen_paths[i])) {
+						return true;
+					}
+				}
+				seen_resources.push_back(res);
+				seen_paths.push_back(res_path);
+			}
+		}
+		parent = parent->get_parent();
+	}
+
+	return false;
+}
+
 void EditorPropertyAssetReference::_assign_path(const String &p_path) {
 	if (is_read_only()) {
 		return;
@@ -4084,9 +4141,15 @@ void EditorPropertyAssetReference::_assign_button_pressed() {
 	const String resolved_path = _resolve_current_path(&missing);
 	if (!resolved_path.is_empty() && !missing) {
 		if (use_sub_inspector && get_edited_object()) {
-			const bool unfold = !get_edited_object()->editor_is_section_unfolded(get_edited_property());
-			get_edited_object()->editor_set_section_unfold(get_edited_property(), unfold);
-			user_opened_editor = unfold;
+			const Resource *current_res = (edited_resource.is_valid() && ResourceUID::ensure_path(edited_resource->get_path()) == ResourceUID::ensure_path(resolved_path)) ? edited_resource.ptr() : nullptr;
+			if (_uses_local_unfold(resolved_path, current_res)) {
+				local_unfolded = !local_unfolded;
+				user_opened_editor = local_unfolded;
+			} else {
+				const bool unfold = !get_edited_object()->editor_is_section_unfolded(get_edited_property());
+				get_edited_object()->editor_set_section_unfold(get_edited_property(), unfold);
+				user_opened_editor = unfold;
+			}
 			update_property();
 		} else if (!is_checkable() || is_checked()) {
 			Ref<Resource> res = ResourceLoader::load(resolved_path);
@@ -4353,6 +4416,7 @@ void EditorPropertyAssetReference::update_property() {
 
 	const String raw_val = get_edited_property_value();
 	if (raw_val.is_empty()) {
+		local_unfolded = false;
 		_close_sub_inspector();
 		assign_button->set_toggle_mode(false);
 		assign_button->set_button_icon(Ref<Texture2D>());
@@ -4365,6 +4429,7 @@ void EditorPropertyAssetReference::update_property() {
 	bool missing = false;
 	const String resolved_path = _resolve_current_path(&missing);
 	if (missing) {
+		local_unfolded = false;
 		_close_sub_inspector();
 		assign_button->set_toggle_mode(false);
 		assign_button->set_button_icon(get_editor_theme_icon(SNAME("StatusWarning")));
@@ -4404,13 +4469,23 @@ void EditorPropertyAssetReference::update_property() {
 			assign_button->set_toggle_mode(true);
 		}
 
-		const bool unfolded = get_edited_object()->editor_is_section_unfolded(get_edited_property());
+		const String normalized_path = ResourceUID::ensure_path(resolved_path);
+		const Resource *current_res = (edited_resource.is_valid() && ResourceUID::ensure_path(edited_resource->get_path()) == normalized_path) ? edited_resource.ptr() : nullptr;
+		const bool use_local_unfold = _uses_local_unfold(resolved_path, current_res);
+		if (!use_local_unfold) {
+			local_unfolded = false;
+		}
+		bool unfolded = use_local_unfold ? local_unfolded : get_edited_object()->editor_is_section_unfolded(get_edited_property());
 		if (unfolded) {
-			if (edited_resource.is_null() || edited_resource->get_path() != resolved_path) {
+			if (edited_resource.is_null() || ResourceUID::ensure_path(edited_resource->get_path()) != normalized_path) {
 				edited_resource = ResourceLoader::load(resolved_path);
 			}
 
-			if (edited_resource.is_valid()) {
+			if (edited_resource.is_valid() && !use_local_unfold && _uses_local_unfold(resolved_path, edited_resource.ptr())) {
+				unfolded = local_unfolded;
+			}
+
+			if (unfolded && edited_resource.is_valid()) {
 				if (!sub_inspector) {
 					sub_inspector = memnew(EditorInspector);
 					sub_inspector->set_vertical_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
@@ -4484,13 +4559,24 @@ void EditorPropertyAssetReference::set_use_sub_inspector(bool p_enable) {
 }
 
 void EditorPropertyAssetReference::fold_resource() {
+	const bool had_local = local_unfolded;
+	local_unfolded = false;
 	if (!get_edited_object()) {
 		_close_sub_inspector();
+		return;
+	}
+	const String resolved_path = _resolve_current_path();
+	if (_uses_local_unfold(resolved_path)) {
+		if (had_local || sub_inspector) {
+			update_property();
+		}
 		return;
 	}
 	const bool unfolded = get_edited_object()->editor_is_section_unfolded(get_edited_property());
 	if (unfolded) {
 		get_edited_object()->editor_set_section_unfold(get_edited_property(), false);
+		update_property();
+	} else if (had_local || sub_inspector) {
 		update_property();
 	}
 }

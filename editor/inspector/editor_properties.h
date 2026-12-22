@@ -811,6 +811,7 @@ class EditorPropertyAssetReference : public EditorProperty {
 	String current_preview_path;
 	bool dropping = false;
 	bool use_sub_inspector = true;
+	bool local_unfolded = false;
 	bool opened_editor = false;
 	bool user_opened_editor = false;
 
@@ -837,6 +838,7 @@ class EditorPropertyAssetReference : public EditorProperty {
 	void _sub_inspector_object_id_selected(int p_id);
 	bool _should_stop_editing() const;
 	String _resolve_current_path(bool *r_missing = nullptr) const;
+	bool _uses_local_unfold(const String &p_resolved_path, const Resource *p_resource = nullptr);
 	bool _is_drop_valid(const Variant &p_data) const;
 
 	Variant _get_drag_data_fw(const Point2 &p_point, Control *p_from);
